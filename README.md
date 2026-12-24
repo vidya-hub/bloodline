@@ -2,6 +2,8 @@
 
 A 3D racing game for the browser, written in [Blood](https://blood-lang.org/).
 
+**[Play it now](https://playbloodline.vercel.app)** in a desktop browser.
+
 No Three.js, no game engine, no image, model or audio files. The track, cars, shaders, physics, rivals, engine sound and music all come from Blood code, compiled to a 223 KB WebAssembly file.
 
 ![A red supercar chasing two rivals into a corner at sunset](docs/sunset.jpg)
@@ -12,7 +14,9 @@ No Three.js, no game engine, no image, model or audio files. The track, cars, sh
 
 ## Play
 
-Download [`dist/bloodline.html`](dist/bloodline.html) and open it in a desktop browser with WebGL2, such as Chrome. The whole game is in that one file, and there is nothing to install.
+Open <https://playbloodline.vercel.app> in a desktop browser with WebGL2, such as Chrome. There is nothing to install.
+
+To play offline, download [`dist/bloodline.html`](dist/bloodline.html) and open it. The whole game is in that one file.
 
 Three laps, five rivals, and you start last.
 
@@ -26,7 +30,7 @@ Three laps, five rivals, and you start last.
 | M | Sound on or off |
 | N | Music on or off |
 
-If it runs slowly, serve `dist/` as shown below and add `?scale=0.6` (lower resolution) or `?q=0.5` (fewer effects) to the address.
+If it runs slowly, try [lower resolution](https://playbloodline.vercel.app/?scale=0.6) or [fewer effects](https://playbloodline.vercel.app/?q=0.5).
 
 ## What's in it
 

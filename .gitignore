@@ -5,3 +5,5 @@ video/
 # Video capture is still being worked on
 tools/recorder.mjs
 tools/capture.mjs
+.vercel/
+.env*
