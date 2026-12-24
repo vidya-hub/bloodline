@@ -1,0 +1,247 @@
+namespace game
+
+// Body lines, nose to tail. Each row:
+// z, half width, sill, crest height, deck height, centre height, deck half width, roof half width
+const BODY: [f32; 112] = [
+    2.30f32, 0.60f32, 0.20f32, 0.47f32, 0.48f32, 0.49f32, 0.40f32, 0.22f32,
+    2.20f32, 0.79f32, 0.16f32, 0.545f32, 0.545f32, 0.56f32, 0.50f32, 0.27f32,
+    1.98f32, 0.905f32, 0.13f32, 0.655f32, 0.60f32, 0.62f32, 0.57f32, 0.33f32,
+    1.66f32, 0.955f32, 0.12f32, 0.775f32, 0.655f32, 0.685f32, 0.58f32, 0.40f32,
+    1.36f32, 0.975f32, 0.12f32, 0.815f32, 0.705f32, 0.735f32, 0.60f32, 0.46f32,
+    0.98f32, 0.950f32, 0.12f32, 0.775f32, 0.760f32, 0.800f32, 0.66f32, 0.52f32,
+    0.52f32, 0.915f32, 0.12f32, 0.750f32, 0.800f32, 1.000f32, 0.69f32, 0.52f32,
+    0.02f32, 0.910f32, 0.12f32, 0.755f32, 0.825f32, 1.165f32, 0.70f32, 0.50f32,
+    -0.48f32, 0.945f32, 0.12f32, 0.800f32, 0.855f32, 1.170f32, 0.67f32, 0.46f32,
+    -0.95f32, 0.995f32, 0.12f32, 0.885f32, 0.880f32, 1.085f32, 0.60f32, 0.40f32,
+    -1.34f32, 1.015f32, 0.13f32, 0.930f32, 0.885f32, 0.985f32, 0.55f32, 0.36f32,
+    -1.80f32, 0.990f32, 0.17f32, 0.905f32, 0.870f32, 0.900f32, 0.54f32, 0.34f32,
+    -2.12f32, 0.930f32, 0.25f32, 0.860f32, 0.852f32, 0.866f32, 0.54f32, 0.33f32,
+    -2.24f32, 0.875f32, 0.31f32, 0.820f32, 0.822f32, 0.830f32, 0.52f32, 0.32f32]
+
+fn line_at(z: f32, k: u64) -> f32 {
+    let i = 0u64
+    while i < 12 && BODY[(i + 1) * 8] > z { i += 1 }
+    let z0 = BODY[i * 8]
+    let z1 = BODY[(i + 1) * 8]
+    let t = clampf((z - z0) / (z1 - z0), 0.0, 1.0)
+    // Finite-difference tangents keep uneven stations smooth.
+    let y0 = BODY[i * 8 + k]
+    let y1 = BODY[(i + 1) * 8 + k]
+    let d = (y1 - y0) / (z1 - z0)
+    let m0 = if i > 0 { slope_mid(i, k) } else { d }
+    let m1 = if i < 12 { slope_mid(i + 1, k) } else { d }
+    let h = z1 - z0
+    let t2 = t * t
+    let t3 = t2 * t
+    y0 * (2.0f32 * t3 - 3.0f32 * t2 + 1.0f32) + m0 * h * (t3 - 2.0f32 * t2 + t) + y1 * (3.0f32 * t2 - 2.0f32 * t3) + m1 * h * (t3 - t2)
+}
+fn slope_mid(i: u64, k: u64) -> f32 {
+    let a = BODY[(i - 1) * 8]
+    let b = BODY[i * 8]
+    let c = BODY[(i + 1) * 8]
+    let da = (BODY[i * 8 + k] - BODY[(i - 1) * 8 + k]) / (b - a)
+    let dc = (BODY[(i + 1) * 8 + k] - BODY[i * 8 + k]) / (c - b)
+    (da * (c - b) + dc * (b - a)) / (c - a)
+}
+
+const RIBS: u64 = 11
+fn section(z: f32, i: u64) -> V3 {
+    let w = line_at(z, 1)
+    let yb = line_at(z, 2)
+    let ys = line_at(z, 3)
+    let yd = line_at(z, 4)
+    let yt = line_at(z, 5)
+    let wd = line_at(z, 6)
+    let wt = line_at(z, 7)
+    // The waist tucks in between the wheels.
+    let tuck = 0.055f32 * std.f32.exp(-(z - 0.1f32) * (z - 0.1f32) * 2.2f32)
+    match i {
+        0 => v3(0.0, yb, z),
+        1 => v3(w * 0.80f32, yb, z),
+        2 => v3(w * 0.965f32, yb + 0.035f32, z),
+        3 => v3(w * 0.975f32 - tuck, mixf(yb, ys, 0.36), z),
+        4 => v3(w - tuck * 0.35f32, mixf(yb, ys, 0.70), z),
+        5 => v3(w * 0.968f32, ys - 0.045f32, z),
+        6 => v3(w * 0.865f32, ys, z),
+        7 => v3(wd + 0.03f32, yd, z),
+        8 => v3(mixf(wt, wd, 0.42), mixf(yd, yt, 0.66), z),
+        9 => v3(wt * 0.80f32, mixf(yd, yt, 0.965), z),
+        _ => v3(0.0, yt, z),
+    }
+}
+/// `v` runs 0..10 from under the sill, over the crest, to the roof centre.
+fn skin(z: f32, v: f32) -> V3 {
+    let i = clampf(std.f32.floor(v), 0.0, 9.0).to_u64()
+    let t = v - i.to_f32()
+    let b = section(z, i)
+    let c = section(z, i + 1)
+    let a = if i > 0 { section(z, i - 1) } else { v3(-c.x, c.y, z) }
+    let d = if i < 9 { section(z, i + 2) } else { v3(-b.x, b.y, z) }
+    v3(hermite(a.x, b.x, c.x, d.x, t), hermite(a.y, b.y, c.y, d.y, t), z)
+}
+
+pub fn car_body() -> Mesh {
+    let m = Mesh.empty()
+    let nz = 128u64
+    let nv = 70u64
+    let e = 0.004f32
+    for side in 0..2u64 {
+        let sg = if side == 0 { 1.0f32 } else { -1.0f32 }
+        let base = m.count()
+        for j in 0..(nz + 1) {
+            let z = 2.30f32 - 4.54f32 * j.to_f32() / nz.to_f32()
+            for i in 0..(nv + 1) {
+                let v = 10.0f32 * i.to_f32() / nv.to_f32()
+                let p = skin(z, v)
+                let pv = skin(z, minf(v + 0.02f32, 10.0)).sub(skin(z, maxf(v - 0.02f32, 0.0)))
+                let pz = skin(minf(z + e, 2.30), v).sub(skin(maxf(z - e, -2.24), v))
+                let n = pv.cross(pz).norm()
+                if i == nv { n = v3(0.0, n.y, n.z).norm() }
+                m.put(v3(p.x * sg, p.y, p.z), v3(n.x * sg, n.y, n.z), z, v, 0.0, 0.0, 0.0, 0.0)
+            }
+        }
+        let w = (nv + 1).to_u32()
+        for j in 0..nz.to_u32() {
+            for i in 0..nv.to_u32() { m.quad(base + j * w + i, base + j * w + i + 1, base + (j + 1) * w + i + 1, base + (j + 1) * w + i) }
+        }
+        // Flat caps carry the nose and tail panels.
+        for c in 0..2u64 {
+            let z = if c == 0 { 2.30f32 } else { -2.24f32 }
+            let nn = v3(0.0, 0.0, if c == 0 { 1.0f32 } else { -1.0f32 })
+            let mat = if c == 0 { 8.0f32 } else { 2.0f32 }
+            let mid = v3(0.0, if c == 0 { 0.36f32 } else { 0.58f32 }, z)
+            let hub = m.put(mid, nn, 0.0, 0.0, mat, 0.0, 0.0, 0.0)
+            let last = hub
+            for i in 0..(nv + 1) {
+                let p = skin(z, 10.0f32 * i.to_f32() / nv.to_f32())
+                let id = m.put(v3(p.x * sg, p.y, z), nn, 0.0, 0.0, mat, 0.0, 0.0, 0.0)
+                if i > 0 { m.tri(hub, last, id) }
+                last = id
+            }
+        }
+        for a in 0..2u64 {
+            let wz = if a == 0 { 1.36f32 } else { -1.34f32 }
+            let rad = if a == 0 { 0.392f32 } else { 0.408f32 }
+            arch(mut m, sg, wz, rad)
+            // Caliper and brake duct stay still while the wheel turns.
+            m.brick(sg * 0.80f32, 0.36, wz + 0.17f32, 0.045, 0.10, 0.055, 7.0, 0.0)
+        }
+        // Mirrors on slim stalks.
+        m.ball(v3(sg * 0.985f32, 0.935, 0.60), v3(0.115, 0.062, 0.075), 16, 10, 38.0, 0.0)
+        m.flat(v3(sg * 0.90f32, 0.895, 0.522), v3(sg * 1.07f32, 0.895, 0.522), v3(sg * 1.07f32, 0.975, 0.522), v3(sg * 0.90f32, 0.975, 0.522), v3(0.0, 0.0, -1.0), 39.0, 0.0)
+        m.cuboid(v3(sg * 0.815f32, 0.862, 0.60), v3(sg * 0.135f32, 0.062, 0.0), v3(sg * -0.006f32, 0.013, 0.0), v3(0.0, 0.0, 0.032), 1.0, 0.0)
+        // Side skirt blade, canard, diffuser fins and exhausts.
+        m.brick(sg * 0.915f32, 0.105, 0.0, 0.055, 0.016, 0.92, 1.0, 0.0)
+        m.cuboid(v3(sg * 0.90f32, 0.30, 2.00), v3(0.075, 0.018, 0.0), v3(0.0, 0.008, 0.0), v3(0.0, -0.03, 0.15), 1.0, 0.0)
+        m.brick(sg * 0.21f32, 0.215, -2.14, 0.010, 0.10, 0.23, 1.0, 0.0)
+        m.brick(sg * 0.52f32, 0.225, -2.14, 0.010, 0.10, 0.23, 1.0, 0.0)
+        let pipe: [f32; 18] = [0.0f32, 0.058f32, 3.0f32, 0.20f32, 0.062f32, 3.0f32, 0.205f32, 0.058f32, 3.0f32, 0.20f32, 0.050f32, 40.0f32, 0.03f32, 0.048f32, 40.0f32, 0.03f32, 0.0f32, 40.0f32]
+        m.lathe(v3(sg * 0.335f32, 0.375, -2.13), v3(0.0, 0.0, -1.0), v3(1.0, 0.0, 0.0), pipe, 20)
+        m.lathe(v3(sg * 0.475f32, 0.375, -2.13), v3(0.0, 0.0, -1.0), v3(1.0, 0.0, 0.0), pipe, 20)
+        // Swan-neck struts and end plates carry the rear wing.
+        m.cuboid(v3(sg * 0.42f32, 1.02, -1.98), v3(0.012, 0.0, 0.0), v3(0.0, 0.17, -0.035), v3(0.0, 0.0, 0.075), 1.0, 0.0)
+        m.cuboid(v3(sg * 0.925f32, 1.165, -2.08), v3(0.010, 0.0, 0.0), v3(0.0, 0.085, 0.0), v3(0.0, -0.012, 0.19), 1.0, 0.0)
+    }
+    wing_blade(mut m)
+    // Dark core seen through the wheel arches, floor and splitter.
+    m.brick(0.0, 0.37, 0.0, 0.60, 0.22, 2.05, 40.0, 0.0)
+    m.brick(0.0, 0.118, 2.10, 0.76, 0.012, 0.23, 1.0, 0.0)
+    m.cuboid(v3(0.0, 0.215, -2.12), v3(0.72, 0.0, 0.0), v3(0.0, 0.012, 0.0), v3(0.0, -0.09, 0.26), 1.0, 0.0)
+    m
+}
+fn wing_blade(mut m: Mesh) {
+    let n = 22u64
+    let base = m.count()
+    for s in 0..2u64 {
+        let x = if s == 0 { -0.92f32 } else { 0.92f32 }
+        for i in 0..(n + 1) {
+            let a = TAU * i.to_f32() / n.to_f32()
+            let c = 0.5f32 + 0.5f32 * cosf(a)
+            let th = 0.030f32 * sqrtf(maxf(0.0, 1.0f32 - c)) * (0.35f32 + c) * signf(sinf(a)) * (if absf(sinf(a)) < 0.001 { 0.0f32 } else { 1.0f32 })
+            let camber = -0.035f32 * 4.0f32 * c * (1.0f32 - c)
+            let z = -2.22f32 + 0.32f32 * c
+            let y = 1.215f32 - 0.055f32 * c + camber + th
+            m.put(v3(x, y, z), v3(0.0, if sinf(a) >= 0.0 { 1.0f32 } else { -1.0f32 }, -0.12), x, c, 1.0, 1.0, 0.0, 0.0)
+        }
+    }
+    let w = (n + 1).to_u32()
+    for i in 0..n.to_u32() { m.quad(base + i, base + i + 1, base + w + i + 1, base + w + i) }
+}
+// A rolled lip that finishes the wheel opening, plus the dark well behind it.
+fn arch(mut m: Mesh, sg: f32, wz: f32, rad: f32) {
+    let seg = 40u64
+    let ring = 8u64
+    let cy = 0.355f32
+    let base = m.count()
+    for i in 0..(seg + 1) {
+        let a = -0.62f32 + (PI + 1.24f32) * i.to_f32() / seg.to_f32()
+        let dz = cosf(a)
+        let dy = sinf(a)
+        // Follow the skin outward so the lip sits on the body.
+        let y = clampf(cy + dy * rad, 0.14, 0.9)
+        let x = side_x(wz + dz * rad, y) + 0.004f32
+        for r in 0..(ring + 1) {
+            let b = TAU * r.to_f32() / ring.to_f32()
+            let n = v3(cosf(b) * sg, sinf(b) * dy, sinf(b) * dz)
+            m.put(v3((x - 0.012f32 + cosf(b) * 0.020f32) * sg, cy + dy * (rad + sinf(b) * 0.020f32), wz + dz * (rad + sinf(b) * 0.020f32)), n, 0.0, 0.0, 38.0, 0.0, 0.0, 0.0)
+        }
+    }
+    let w = (ring + 1).to_u32()
+    for i in 0..seg.to_u32() {
+        for r in 0..ring.to_u32() { m.quad(base + i * w + r, base + i * w + r + 1, base + (i + 1) * w + r + 1, base + (i + 1) * w + r) }
+    }
+    let well = m.count()
+    for i in 0..(seg + 1) {
+        let a = -0.5f32 + (PI + 1.0f32) * i.to_f32() / seg.to_f32()
+        let n = v3(0.0, -sinf(a), -cosf(a))
+        let y = cy + sinf(a) * (rad + 0.012f32)
+        let z = wz + cosf(a) * (rad + 0.012f32)
+        m.put(v3(sg * 0.56f32, y, z), n, 0.0, 0.0, 40.0, 0.0, 0.0, 0.0)
+        m.put(v3(sg * (side_x(z, clampf(y, 0.14, 0.9)) - 0.012f32), y, z), n, 0.0, 0.0, 40.0, 0.0, 0.0, 0.0)
+    }
+    for i in 0..seg.to_u32() { m.quad(well + i * 2, well + i * 2 + 1, well + i * 2 + 3, well + i * 2 + 2) }
+}
+fn side_x(z: f32, y: f32) -> f32 {
+    let v = 2.0f32
+    let best = 0.0f32
+    while v < 6.4 {
+        let p = skin(z, v)
+        let q = skin(z, v + 0.1f32)
+        if (p.y <= y && q.y >= y) { best = mixf(p.x, q.x, (y - p.y) / maxf(0.0001, q.y - p.y)) }
+        v += 0.1f32
+    }
+    if best == 0.0 { skin(z, if y < 0.4 { 2.0f32 } else { 6.0f32 }).x } else { best }
+}
+
+/// Wheel of radius 0.352, axis along x, outer face towards +x.
+pub fn car_wheel() -> Mesh {
+    let m = Mesh.empty()
+    let o = v3(0.0, 0.0, 0.0)
+    let ax = v3(1.0, 0.0, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    let tyre: [f32; 36] = [
+        -0.135f32, 0.262f32, 4.0f32, -0.150f32, 0.300f32, 4.0f32, -0.143f32, 0.332f32, 4.0f32, -0.120f32, 0.349f32, 4.0f32,
+        -0.060f32, 0.352f32, 4.0f32, 0.060f32, 0.352f32, 4.0f32, 0.120f32, 0.349f32, 4.0f32, 0.143f32, 0.332f32, 4.0f32,
+        0.150f32, 0.300f32, 4.0f32, 0.138f32, 0.268f32, 4.0f32, 0.128f32, 0.262f32, 4.0f32, 0.120f32, 0.255f32, 4.0f32]
+    m.lathe(o, ax, up, tyre, 56)
+    let rim: [f32; 18] = [0.120f32, 0.263f32, 5.0f32, 0.132f32, 0.258f32, 5.0f32, 0.126f32, 0.245f32, 5.0f32, 0.085f32, 0.236f32, 5.0f32, -0.10f32, 0.228f32, 5.0f32, -0.12f32, 0.26f32, 5.0f32]
+    m.lathe(o, ax, up, rim, 56)
+    let disc: [f32; 12] = [0.005f32, 0.075f32, 6.0f32, 0.005f32, 0.190f32, 6.0f32, -0.015f32, 0.190f32, 6.0f32, -0.015f32, 0.075f32, 6.0f32]
+    m.lathe(o, ax, up, disc, 44)
+    let hub: [f32; 15] = [0.02f32, 0.062f32, 5.0f32, 0.088f32, 0.052f32, 5.0f32, 0.096f32, 0.040f32, 3.0f32, 0.112f32, 0.034f32, 3.0f32, 0.114f32, 0.0f32, 3.0f32]
+    m.lathe(o, ax, up, hub, 28)
+    // Ten split spokes, dished towards the hub.
+    for k in 0..10u64 {
+        let a = TAU * k.to_f32() / 10.0f32
+        for f in 0..2u64 {
+            let b = a + (if f == 0 { -0.115f32 } else { 0.115f32 })
+            let inner = v3(0.076, cosf(a) * 0.045f32, sinf(a) * 0.045f32)
+            let outer = v3(0.112, cosf(b) * 0.243f32, sinf(b) * 0.243f32)
+            let d = outer.sub(inner)
+            let across = d.cross(ax).norm()
+            let face = across.cross(d).norm()
+            m.cuboid(inner.mad(d, 0.5), d.mul(0.5), across.mul(0.0105), face.mul(0.013), 5.0, 0.0)
+        }
+    }
+    m
+}

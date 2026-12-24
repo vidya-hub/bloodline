@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bloodline</title>
+<meta name="theme-color" content="#14110f">
+<style>
+:root{--ink:#f6f0e4;--dim:rgba(246,240,228,.72);--red:#e3202c;--night:#14110f;--face:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--night);color:var(--ink);font-family:var(--face);-webkit-user-select:none;user-select:none;touch-action:none}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:4px}
+.layer{position:fixed;inset:0;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;padding:max(28px,env(safe-area-inset-top)) max(36px,env(safe-area-inset-right)) max(30px,env(safe-area-inset-bottom)) max(36px,env(safe-area-inset-left))}
+body[data-state=load] #load,body[data-state=error] #load,body[data-state=menu] #menu,body[data-state=race] #hud,body[data-state=finish] #finish,body.paused #pause{opacity:1;visibility:visible}
+body.paused #hud{opacity:0}
+.layer button{pointer-events:auto}
+
+#load{display:grid;place-content:center;gap:18px;background:var(--night);font-size:20px;text-align:center}
+#track{width:min(320px,70vw);height:3px;background:rgba(246,240,228,.18)}
+#bar{height:100%;background:var(--red);transform:scaleX(0);transform-origin:left;transition:transform .3s}
+body[data-state=error] #track{display:none}
+
+#menu,#finish,#pause{display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:20px;background:linear-gradient(to top,rgba(14,10,9,.82),rgba(14,10,9,.18) 46%,transparent 70%)}
+h1{font-size:clamp(68px,13vw,184px);line-height:.8;font-weight:800;letter-spacing:-.025em;text-shadow:0 2px 40px rgba(20,8,4,.35)}
+h2{font-size:clamp(52px,8vw,112px);line-height:.88;font-weight:800;letter-spacing:-.02em}
+.say{font-size:clamp(18px,1.7vw,24px);line-height:1.35;max-width:34em;color:var(--ink)}
+.go{background:var(--red);color:#fff;font-weight:700;font-size:24px;padding:13px 34px 14px;border-radius:3px;transition:background .15s}
+.go:hover{background:#f43a45}
+.row{display:flex;align-items:center;gap:26px;flex-wrap:wrap}
+.quiet{font-size:20px;text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:1px;padding:8px 2px}
+.keys{display:flex;flex-wrap:wrap;gap:8px 26px;font-size:17px;color:var(--dim)}
+.keys b{color:var(--ink);font-weight:700;margin-right:6px}
+
+#hud{font-variant-numeric:tabular-nums;text-shadow:0 1px 10px rgba(10,6,4,.55)}
+#stand{position:absolute;left:max(36px,env(safe-area-inset-left));top:26px;display:flex;align-items:flex-start;gap:26px}
+#stand .big{font-size:84px;line-height:.82;font-weight:800;letter-spacing:-.03em}
+#stand sup{font-size:27px;font-weight:700;vertical-align:top;position:relative;top:2px;margin-left:3px;letter-spacing:0}
+#lapbox{font-size:23px;font-weight:600;line-height:1.25;padding-top:3px}
+#times{position:absolute;left:50%;top:26px;transform:translateX(-50%);text-align:center;line-height:1.15}
+#time{font-size:36px;font-weight:700}#bestline{font-size:18px;color:var(--ink);opacity:.86}
+#map{position:absolute;right:max(26px,env(safe-area-inset-right));top:18px;width:170px;height:150px}
+#dash{position:absolute;right:max(36px,env(safe-area-inset-right));bottom:28px;width:300px}
+#read{display:flex;align-items:baseline;justify-content:flex-end;gap:9px}
+#speed{font-size:112px;line-height:.8;font-weight:800;letter-spacing:-.035em}
+#read small{font-size:21px;font-weight:600}
+#gear{font-size:50px;line-height:.8;font-weight:800;margin-right:auto;min-width:.7em}
+#revs{height:9px;margin-top:15px;background:linear-gradient(90deg,var(--ink) 0 76%,var(--red) 76%) no-repeat;-webkit-mask:repeating-linear-gradient(90deg,#000 0 8px,transparent 8px 10px);mask:repeating-linear-gradient(90deg,#000 0 8px,transparent 8px 10px);position:relative;clip-path:inset(0 calc(100% - var(--r,0)*100%) 0 0)}
+#revs.hot{background:var(--red)}
+#call{position:absolute;left:0;right:0;top:37%;text-align:center;font-size:clamp(56px,9vw,128px);font-weight:800;letter-spacing:-.02em}
+#wrong{position:absolute;left:50%;top:21%;transform:translateX(-50%);background:var(--red);padding:9px 22px 10px;font-size:27px;font-weight:700;border-radius:3px;text-shadow:none}
+dl{display:flex;gap:44px;font-variant-numeric:tabular-nums}dt{font-size:18px;color:var(--dim)}dd{font-size:42px;font-weight:700;line-height:1.05}
+
+#pads{display:none}
+body.touch #pads{display:block}
+body.touch .keys{display:none}
+#pads button{position:absolute;width:82px;height:82px;border-radius:50%;background:rgba(18,13,11,.42);border:2px solid rgba(246,240,228,.6);font-size:18px;font-weight:700;touch-action:none}
+#pads button.on{background:rgba(227,32,44,.8)}
+body.touch #dash{bottom:auto;top:104px;width:170px;right:max(20px,env(safe-area-inset-right))}
+body.touch #map{display:none}body.touch #dash{top:22px}
+body.touch #speed{font-size:62px}body.touch #gear{font-size:32px}
+@media (max-width:760px){#map{width:119px;height:105px;right:14px}#times{top:112px;left:max(36px,env(safe-area-inset-left));transform:none;text-align:left}#stand .big{font-size:64px}#dash{width:210px}#speed{font-size:78px}dl{gap:26px}.layer{padding-left:22px;padding-right:22px}#stand,#times{left:22px}}
+@media (max-height:480px){h1{font-size:72px}.keys{display:none}#menu,#finish,#pause{gap:12px}}
+@media (prefers-reduced-motion:reduce){.layer{transition:none}}
+</style>
+</head>
+<body data-state="load">
+<canvas id="view" aria-label="Racing game view"></canvas>
+
+<section id="hud" class="layer">
+  <div id="stand"><div class="big"><span id="place">6</span><sup id="nth">th</sup></div><div id="lapbox">Lap <span id="lap">1</span> of <span id="laps">3</span></div></div>
+  <div id="times"><div id="time">–:––.––</div><div id="bestline">Best <span id="best">–:––.––</span></div></div>
+  <canvas id="map" aria-hidden="true"></canvas>
+  <div id="call" role="status"></div>
+  <div id="wrong" hidden>Wrong way</div>
+  <div id="dash"><div id="read"><span id="gear">1</span><span id="speed">0</span><small>km/h</small></div><div id="revs"></div></div>
+  <div id="pads">
+    <button data-touch="steer:-1" style="left:22px;bottom:34px" aria-label="Steer left">Left</button>
+    <button data-touch="steer:1" style="left:122px;bottom:34px" aria-label="Steer right">Right</button>
+    <button data-touch="thr:1" style="right:22px;bottom:34px" aria-label="Accelerate">Gas</button>
+    <button data-touch="brk:1" style="right:122px;bottom:34px" aria-label="Brake">Brake</button>
+    <button data-touch="hand:1" style="right:22px;bottom:134px" aria-label="Handbrake">Drift</button>
+  </div>
+</section>
+
+<section id="menu" class="layer">
+  <h1>Bloodline</h1>
+  <p class="say">Three laps of a coast road at sunset, starting from last on the grid.</p>
+  <div class="row"><button id="start" class="go">Start race</button><button id="mute" class="quiet">Sound on</button><button id="music" class="quiet">Music on</button></div>
+  <div class="keys"><span><b>WASD or arrows</b>Drive</span><span><b>Space</b>Handbrake</span><span><b>C</b>Camera</span><span><b>R</b>Restart</span><span><b>P</b>Pause</span><span><b>M</b>Sound</span><span><b>N</b>Music</span></div>
+</section>
+
+<section id="pause" class="layer">
+  <h2>Paused</h2>
+  <div class="row"><button id="resume" class="go">Resume</button><button id="restart" class="quiet">Restart race</button></div>
+</section>
+
+<section id="finish" class="layer">
+  <h2 id="result">You finished</h2>
+  <dl><div><dt>Race time</dt><dd id="r-time"></dd></div><div><dt>Best lap</dt><dd id="r-best"></dd></div></dl>
+  <button id="again" class="go">Race again</button>
+</section>
+
+<section id="load" class="layer"><p id="status" role="status">Loading</p><div id="track"><div id="bar"></div></div></section>
+<script type="module" src="main.js?v=5a04b9e7af"></script>
+</body>
+</html>

@@ -1,0 +1,345 @@
+namespace game
+
+// World buffer: track samples, then height field, then props.
+pub const TN: u64 = 1024
+pub const TS: u64 = 16
+pub const HN: u64 = 420
+pub const HCELL: f32 = 4.4f32
+pub const HOFF: u64 = 16384
+pub const POFF: u64 = 369184      // HOFF + HN*HN*2
+pub const PMAX: u64 = 9000
+pub const PS: u64 = 8             // x y z yaw scale kind tint pad
+pub const ROAD: f32 = 7.0f32      // half width of the asphalt
+pub const RAIL: f32 = 10.6f32     // half width between guardrails
+
+const CP: [f32; 54] = [
+    -430.0f32, 9.0f32, -262.0f32, -210.0f32, 9.0f32, -300.0f32, 40.0f32, 10.0f32, -296.0f32,
+    270.0f32, 12.0f32, -300.0f32, 432.0f32, 17.0f32, -222.0f32, 462.0f32, 25.0f32, -70.0f32,
+    372.0f32, 34.0f32, 50.0f32, 408.0f32, 45.0f32, 205.0f32, 300.0f32, 56.0f32, 345.0f32,
+    130.0f32, 61.0f32, 322.0f32, 66.0f32, 54.0f32, 190.0f32, -70.0f32, 47.0f32, 122.0f32,
+    -190.0f32, 50.0f32, 225.0f32, -330.0f32, 46.0f32, 322.0f32, -486.0f32, 34.0f32, 250.0f32,
+    -505.0f32, 23.0f32, 95.0f32, -398.0f32, 17.0f32, -25.0f32, -500.0f32, 11.0f32, -160.0f32]
+
+fn cp(i: u64, k: u64) -> f32 { CP[(i % 18u64) * 3u64 + k] }
+
+pub fn tk(w: [f32], i: u64, k: u64) -> f32 { w[(i % TN) * TS + k] }
+pub fn tpos(w: [f32], i: u64) -> V3 { v3(tk(w, i, 0), tk(w, i, 1), tk(w, i, 2)) }
+pub fn ttan(w: [f32], i: u64) -> V3 { v3(tk(w, i, 3), tk(w, i, 4), tk(w, i, 5)) }
+pub fn tright(w: [f32], i: u64) -> V3 { v3(tk(w, i, 6), tk(w, i, 7), tk(w, i, 8)) }
+
+fn spline(t: f32) -> V3 {
+    let f = std.f32.floor(t)
+    let i = f.to_u64() + 18u64
+    let u = t - f
+    v3(hermite(cp(i - 1, 0), cp(i, 0), cp(i + 1, 0), cp(i + 2, 0), u),
+        hermite(cp(i - 1, 1), cp(i, 1), cp(i + 1, 1), cp(i + 2, 1), u),
+        hermite(cp(i - 1, 2), cp(i, 2), cp(i + 1, 2), cp(i + 2, 2), u))
+}
+
+/// Fields: 0 pos, 3 tangent, 6 banked right, 9 distance, 10 curvature (+ right),
+/// 11 target speed, 12 racing line, 13 lap length.
+fn build_track(mut w: [f32]) {
+    // Arc-length resampling.
+    let fine: Vec<f32> = [0.0f32]
+    let steps = 7200u64
+    let prev = spline(0.0)
+    let total = 0.0f32
+    for i in 1..(steps + 1) {
+        let p = spline(i.to_f32() * 18.0f32 / steps.to_f32())
+        total += p.sub(prev).len()
+        fine.push(total)
+        prev = p
+    }
+    let j = 0u64
+    for i in 0..TN {
+        let want = total * i.to_f32() / TN.to_f32()
+        while j + 1 < steps && fine[j + 1] < want { j += 1 }
+        let u = (want - fine[j]) / maxf(0.0001, fine[j + 1] - fine[j])
+        let p = spline((j.to_f32() + u) * 18.0f32 / steps.to_f32())
+        let o = i * TS
+        w[o] = p.x
+        w[o + 1] = p.y
+        w[o + 2] = p.z
+        w[o + 9] = want
+        w[o + 13] = total
+    }
+    let ds = total / TN.to_f32()
+    for i in 0..TN {
+        let a = tpos(w, i + TN - 2)
+        let b = tpos(w, i)
+        let c = tpos(w, i + 2)
+        let t = c.sub(a).norm()
+        let h0 = std.f32.atan2(b.x - a.x, b.z - a.z)
+        let h1 = std.f32.atan2(c.x - b.x, c.z - b.z)
+        let o = i * TS
+        w[o + 3] = t.x
+        w[o + 4] = t.y
+        w[o + 5] = t.z
+        w[o + 14] = -wrap_angle(h1 - h0) / (2.0f32 * ds)
+    }
+    // Smoothed curvature gives banking, racing line and corner speed.
+    for i in 0..TN {
+        let k = 0.0f32
+        let wide = 0.0f32
+        for q in 0..17u64 { k += tk(w, i + TN + q - 8, 14) / 17.0f32 }
+        for q in 0..41u64 { wide += tk(w, i + TN + q - 20, 14) / 41.0f32 }
+        let o = i * TS
+        w[o + 10] = k
+        w[o + 12] = clampf(wide * 330.0f32, -4.4, 4.4)
+        w[o + 11] = clampf(sqrtf(21.0f32 / maxf(absf(k), 0.0012)), 17.0, 92.0)
+        let t = ttan(w, i)
+        let flat = v3(-t.z, 0.0, t.x).norm()
+        let bank = clampf(k * 7.0f32, -0.105, 0.105)
+        let r = v3(flat.x, -bank, flat.z).norm()
+        w[o + 6] = r.x
+        w[o + 7] = r.y
+        w[o + 8] = r.z
+    }
+    // Brake for what is coming: propagate slow corners backwards.
+    let pass = 0u64
+    while pass < 2 {
+        let i = TN
+        while i > 0 {
+            i -= 1
+            let next = tk(w, i + 1, 11)
+            let cap = sqrtf(next * next + 2.0f32 * 15.0f32 * ds)
+            let o = i * TS + 11
+            if w[o] > cap { w[o] = cap }
+        }
+        pass += 1
+    }
+}
+
+/// Natural land shape before the road is cut into it. The sea is at y = 0, to the south.
+pub fn land(x: f32, z: f32) -> f32 {
+    let coast = -372.0f32 + 46.0f32 * (noise(x * 0.006f32, 3.0, 71u32) - 0.5f32) * 2.0f32
+    let inland = z - coast
+    let rise = 62.0f32 * smooth(20.0, 760.0, inland) + 9.0f32 * smooth(0.0, 26.0, inland)
+    let hills = (fbm(x * 0.0052f32, z * 0.0052f32, 5u32, 11u32) - 0.42f32) * 88.0f32 * smooth(10.0, 330.0, inland)
+    let r = sqrtf(x * x + z * z)
+    let far = smooth(620.0, 1900.0, r) * smooth(-80.0, 900.0, inland)
+    let wx = x + 260.0f32 * (fbm(x * 0.0016f32, z * 0.0016f32, 3u32, 91u32) - 0.44f32)
+    let wz = z + 260.0f32 * (fbm(x * 0.0016f32 + 7.0f32, z * 0.0016f32, 3u32, 92u32) - 0.44f32)
+    let mass = fbm(wx * 0.00085f32, wz * 0.00085f32, 3u32, 5u32)
+    let crest = ridge(wx * 0.0021f32, wz * 0.0021f32, 5u32, 15u32)
+    let peaks = far * maxf(0.0, (mass - 0.20f32) * 900.0f32 + crest * mass * 520.0f32 - 60.0f32)
+    let shelf = if inland < 0.0 { maxf(inland * 0.30f32, -26.0) } else { 0.0f32 }
+    let headland = 95.0f32 * smooth(330.0, 40.0, sqrtf((x - 1050.0f32) * (x - 1050.0f32) + (z + 420.0f32) * (z + 420.0f32)))
+    let islet = 60.0f32 * smooth(210.0, 10.0, sqrtf((x + 420.0f32) * (x + 420.0f32) + (z + 1150.0f32) * (z + 1150.0f32)))
+    rise + hills + peaks + shelf + (headland + islet) * (0.55f32 + 0.9f32 * fbm(x * 0.011f32, z * 0.011f32, 4u32, 3u32))
+}
+
+pub fn hx(i: u64) -> f32 { (i.to_f32() - 0.5f32 * (HN - 1).to_f32()) * HCELL }
+
+fn build_heights(mut w: [f32]) {
+    for j in 0..HN {
+        for i in 0..HN {
+            let o = HOFF + (j * HN + i) * 2
+            w[o] = land(hx(i), hx(j))
+            w[o + 1] = 1000.0
+        }
+    }
+    // Stamp each road sample into nearby cells, keeping the closest one.
+    let near: Vec<f32> = std.Vec.filled(HN * HN, 0.0f32)
+    let reach = 88.0f32
+    let span = (reach / HCELL).to_i32() + 1
+    let half = 0.5f32 * (HN - 1).to_f32()
+    for s in 0..TN {
+        let p = tpos(w, s)
+        let t = ttan(w, s)
+        let ci = (p.x / HCELL + half).to_i32()
+        let cj = (p.z / HCELL + half).to_i32()
+        for j in (cj - span)..(cj + span + 1) {
+            for i in (ci - span)..(ci + span + 1) {
+                if i < 0 || j < 0 || i >= HN.to_i32() || j >= HN.to_i32() { continue }
+                let at = j.to_u64() * HN + i.to_u64()
+                let dx = hx(i.to_u64()) - p.x
+                let dz = hx(j.to_u64()) - p.z
+                let d = sqrtf(dx * dx + dz * dz)
+                if d < w[HOFF + at * 2 + 1] {
+                    w[HOFF + at * 2 + 1] = d
+                    near[at] = p.y + (dx * t.x + dz * t.z) * t.y
+                }
+            }
+        }
+    }
+    for at in 0..(HN * HN) {
+        let d = w[HOFF + at * 2 + 1]
+        if d < reach {
+            let natural = w[HOFF + at * 2]
+            let k = smooth(17.0, reach, d)
+            let low = near[at] - 0.75f32 - 0.10f32 * maxf(0.0, d - 15.0f32)
+            // Cuts climb faster than fills fall away, for rock faces beside the road.
+            let k2 = if natural > low { smooth(15.0, 62.0, d) } else { k }
+            w[HOFF + at * 2] = mixf(low, natural, k2)
+        }
+    }
+}
+
+pub fn ground(w: [f32], x: f32, z: f32) -> f32 {
+    let half = 0.5f32 * (HN - 1).to_f32()
+    let fx = clampf(x / HCELL + half, 0.0, (HN - 2).to_f32() + 0.99f32)
+    let fz = clampf(z / HCELL + half, 0.0, (HN - 2).to_f32() + 0.99f32)
+    let i = fx.to_u64()
+    let j = fz.to_u64()
+    let u = fx - i.to_f32()
+    let v = fz - j.to_f32()
+    let o = HOFF + (j * HN + i) * 2
+    let n = o + HN * 2
+    mixf(mixf(w[o], w[o + 2], u), mixf(w[n], w[n + 2], u), v)
+}
+fn road_dist(w: [f32], x: f32, z: f32) -> f32 {
+    let half = 0.5f32 * (HN - 1).to_f32()
+    let i = clampf(x / HCELL + half, 0.0, (HN - 1).to_f32()).to_u64()
+    let j = clampf(z / HCELL + half, 0.0, (HN - 1).to_f32()).to_u64()
+    w[HOFF + (j * HN + i) * 2 + 1]
+}
+
+fn put_prop(mut w: [f32], mut n: u64, x: f32, y: f32, z: f32, yaw: f32, scale: f32, kind: f32, tint: f32) {
+    if n >= PMAX { return }
+    let o = POFF + 1 + n * PS
+    w[o] = x
+    w[o + 1] = y
+    w[o + 2] = z
+    w[o + 3] = yaw
+    w[o + 4] = scale
+    w[o + 5] = kind
+    w[o + 6] = tint
+    n += 1
+}
+
+// Prop kinds: 0 umbrella pine, 1 cypress, 2 bush, 3 house, 4 rock, 5 lamp, 6 chevron, 7 gantry, 8 lighthouse, 9 grandstand
+fn build_props(mut w: [f32]) {
+    let r = Rng { s: 90210u32 }
+    let n = 0u64
+    let tries = 0u64
+    while tries < 30000 && n < 6200 {
+        tries += 1
+        let x = r.span(-880.0, 880.0)
+        let z = r.span(-400.0, 880.0)
+        let pick = r.next()
+        let size = r.next()
+        let yaw = r.next() * TAU
+        let d = road_dist(w, x, z)
+        let y = ground(w, x, z)
+        if d < 15.5 || y < 3.0 { continue }
+        let slope = absf(ground(w, x + 3.0f32, z) - y) + absf(ground(w, x, z + 3.0f32) - y)
+        let grove = fbm(x * 0.012f32, z * 0.012f32, 3u32, 44u32)
+        let near = smooth(150.0, 20.0, d)
+        if grove + near * 0.16f32 + r.next() * 0.2f32 < 0.50 { continue }
+        if slope > 3.4 {
+            if pick < 0.3 { put_prop(mut w, mut n, x, y - 0.5f32, z, yaw, 0.8f32 + size * 2.2f32, 4.0, size) }
+            continue
+        }
+        if pick < 0.36 && d > 19.0 { put_prop(mut w, mut n, x, y - 0.2f32, z, yaw, 0.85f32 + size * 0.75f32, 0.0, r.next()) }
+        else if pick < 0.56 { put_prop(mut w, mut n, x, y - 0.2f32, z, yaw, 0.75f32 + size * 0.6f32, 1.0, r.next()) }
+        else if pick < 0.95 { put_prop(mut w, mut n, x, y - 0.15f32, z, yaw, 0.6f32 + size * 1.1f32, 2.0, r.next()) }
+        else { put_prop(mut w, mut n, x, y - 0.4f32, z, yaw, 0.5f32 + size * 1.3f32, 4.0, size) }
+    }
+    // White villages on gentle ground.
+    let v = 0u64
+    let guard = 0u64
+    while v < 110 && guard < 9000 {
+        guard += 1
+        let x = r.span(-800.0, 820.0)
+        let z = r.span(-330.0, 700.0)
+        let d = road_dist(w, x, z)
+        let y = ground(w, x, z)
+        if d < 32.0 || y < 6.0 { continue }
+        if noise(x * 0.0065f32, z * 0.0065f32, 808u32) < 0.66 { continue }
+        let drop = maxf(absf(ground(w, x + 6.0f32, z) - y), absf(ground(w, x, z + 6.0f32) - y))
+        if drop > 2.6 { continue }
+        put_prop(mut w, mut n, x, y - 1.2f32, z, (r.next() * 4.0f32).to_u64().to_f32() * 1.5708f32 + 0.2f32, 0.85f32 + r.next() * 0.5f32, 3.0, r.next())
+        v += 1
+    }
+    // Lamps and corner markers follow the circuit.
+    let i = 0u64
+    while i < TN {
+        let p = tpos(w, i)
+        let q = tright(w, i)
+        let t = ttan(w, i)
+        let face = std.f32.atan2(t.x, t.z)
+        let k = tk(w, i, 10)
+        if i % 14u64 == 0 && absf(k) < 0.008 {
+            let c = p.mad(q, -11.5)
+            put_prop(mut w, mut n, c.x, c.y - 0.5f32, c.z, face, 1.0, 5.0, 0.0)
+        }
+        if i % 4u64 == 0 && absf(k) > 0.0105 {
+            let side = if k > 0.0 { -1.0f32 } else { 1.0f32 }
+            let c = p.mad(q, side * 11.6f32)
+            put_prop(mut w, mut n, c.x, c.y, c.z, face, 1.0, 6.0, side)
+        }
+        i += 1
+    }
+    let g = tpos(w, START)
+    let gt = ttan(w, START)
+    let gy = std.f32.atan2(gt.x, gt.z)
+    put_prop(mut w, mut n, g.x, g.y, g.z, gy, 1.0, 7.0, 0.0)
+    for s in 0..4u64 {
+        let at = (START + 12 + s * 9) % TN
+        let c = tpos(w, at).mad(tright(w, at), 16.4)
+        let ct = ttan(w, at)
+        put_prop(mut w, mut n, c.x, c.y - 1.0f32, c.z, std.f32.atan2(ct.x, ct.z), 1.0, 9.0, s.to_f32())
+    }
+    put_prop(mut w, mut n, 980.0, land(980.0, -430.0) - 1.5f32, -430.0, 0.4, 1.0, 8.0, 0.0)
+    w[POFF] = n.to_f32()
+}
+
+pub const START: u64 = 118
+
+@export("g_world")
+pub fn g_world(mut w: [f32]) -> u32 {
+    build_track(mut w)
+    build_heights(mut w)
+    build_props(mut w)
+    w[POFF].to_u32()
+}
+
+@export("g_world_size")
+pub fn g_world_size() -> u32 { (POFF + 1 + PMAX * PS).to_u32() }
+
+/// A tileable four-channel noise texture: broad, medium, fine and speckle.
+@export("g_noise")
+pub fn g_noise(mut out: [u8], n: u32) -> u32 {
+    let size = n.to_u64()
+    for y in 0..size {
+        for x in 0..size {
+            let u = x.to_f32() / size.to_f32()
+            let v = y.to_f32() / size.to_f32()
+            let o = (y * size + x) * 4
+            out[o] = (tiled(u, v, 4u32, 5u32, 1u32) * 255.0f32).to_u8()
+            out[o + 1] = (tiled(u, v, 16u32, 4u32, 20u32) * 255.0f32).to_u8()
+            out[o + 2] = (tiled(u, v, 64u32, 2u32, 40u32) * 255.0f32).to_u8()
+            out[o + 3] = (unit_of(hash((y * size + x).to_u32())) * 255.0f32).to_u8()
+        }
+    }
+    n
+}
+fn tiled(u: f32, v: f32, base: u32, octaves: u32, seed: u32) -> f32 {
+    let sum = 0.0f32
+    let amp = 0.5f32
+    let norm = 0.0f32
+    let p = base
+    let k = 0u32
+    while k < octaves {
+        let x = u * p.to_f32()
+        let y = v * p.to_f32()
+        let fx = std.f32.floor(x)
+        let fy = std.f32.floor(y)
+        let ix = fx.to_u32()
+        let iy = fy.to_u32()
+        let a = smooth(0.0, 1.0, x - fx)
+        let b = smooth(0.0, 1.0, y - fy)
+        let jx = (ix + 1u32) % p
+        let jy = (iy + 1u32) % p
+        let s = seed + k
+        sum += amp * mixf(mixf(cellv(ix, iy, s), cellv(jx, iy, s), a), mixf(cellv(ix, jy, s), cellv(jx, jy, s), a), b)
+        norm += amp
+        amp *= 0.55f32
+        p *= 2u32
+        k += 1u32
+    }
+    sum / norm
+}
+@overflow(wrap)
+fn cellv(x: u32, y: u32, s: u32) -> f32 { unit_of(hash(x * 73856093u32 ^ y * 19349663u32 ^ s * 83492791u32)) }

@@ -1,0 +1,382 @@
+namespace game
+
+// Everything you hear is synthesised here, in stereo, one short block at a time.
+//
+// Controls p: 0 rpm, 1 throttle, 2 speed (1 = 330 km/h), 3 slip, 4 dirt, 5 impact, 6 master, 7 kerb,
+// 8 gear change, 9 brake, 10 crowd, 11 crowd pan, 12 start signal (1–5 red lights, 6 go), 13 road speed in m/s,
+// 14 music (0 off, below 0.9 without drums), 15 how close you are to the lead.
+// From 16, five rivals of 5 values: rpm, throttle, loudness, pan, pitch shift from movement.
+// State a: 0–63 smoothed controls, 64–255 voices, then six engines, then the echo lines.
+const NP: u64 = 44
+const ENG: u64 = 256
+const ENGS: u64 = 2112      // 64 values and two pipes of 1024 samples
+const PIPE: u64 = 1024
+const ROOM: u64 = 12928     // ENG + 6 * ENGS
+const LINE: u64 = 4096
+const V8: u64 = 111360      // MDL + 2 * MDN: your engine
+const TAPS: u64 = 384
+const A_SIZE: u64 = 114688
+
+@export("g_sound_size")
+pub fn g_sound_size() -> u32 { A_SIZE.to_u32() }
+
+@export("g_audio")
+pub fn g_audio(mut a: [f32], p: [f32], mut l: [f32], mut r: [f32], rate: f32) {
+    let dt = 1.0f32 / rate
+    if a[64] == 0.0 {
+        a[64] = 1.0
+        a[65] = 911.0
+        a[66] = 377.0
+        for q in 0..NP { a[q] = p[q] }
+        a[5] = 0.0
+        a[70] = p[12]
+        exhaust(mut a, rate)
+        for v in 0..6u64 { a[ENG + v * ENGS] = v.to_f32() * 1.3f32 }
+    }
+    // A new light, or the start.
+    if p[12] != a[70] {
+        if p[12] > 0.5 {
+            a[71] = 1.0
+            a[72] = if p[12] > 5.5 { 1046.5f32 } else { 523.25f32 }
+            a[73] = if p[12] > 5.5 { 3.2f32 } else { 13.0f32 }
+            // The band comes in on the green light.
+            if p[12] > 5.5 {
+                a[MUS] = 0.0
+                a[MUS + 1] = -1.0
+            }
+        }
+        a[70] = p[12]
+    }
+    // A fresh impact rings the bodywork; steady contact only scrapes.
+    if p[5] > a[74] + 0.12f32 {
+        let hard = clampf(p[5] - a[74], 0.0, 1.0)
+        a[75] = maxf(a[75], hard)
+        for q in 0..5u64 { a[120 + q * 3] += hard * (0.55f32 - 0.07f32 * q.to_f32()) }
+    }
+    a[74] = p[5]
+    let sq = maxf(0.0, a[2])
+    let fa = tune(760.0f32 + 260.0f32 * sq + 45.0f32 * sinf(a[80]), dt)
+    let fb = tune(1130.0f32 + 330.0f32 * sq + 70.0f32 * sinf(a[80] * 1.7f32 + 1.0f32), dt)
+    let fc = tune(2350.0f32 + 420.0f32 * sq, dt)
+    a[80] += l.len().to_f32() * dt * 23.0f32
+    if a[80] > TAU * 10.0f32 { a[80] -= TAU * 10.0f32 }
+    let fw = tune(260.0f32 + 900.0f32 * sq, dt)
+    let ft = tune(74.0, dt)
+    let fch = tune(620.0, dt)
+    let fch2 = tune(1350.0, dt)
+    let slow = 1.0f32 - std.f32.exp(-34.0f32 * dt)
+    let quick = 1.0f32 - std.f32.exp(-160.0f32 * dt)
+    let hitfall = std.f32.exp(-5.5f32 * dt)
+    let beepfall = std.f32.exp(-a[73] * dt)
+    for i in 0..l.len() {
+        for q in 0..NP { a[q] += (p[q] - a[q]) * (if q == 8 || q == 5 { quick } else { slow }) }
+        let n1 = hiss(mut a, 65, 171, 11213, 53125)
+        let n2 = hiss(mut a, 66, 211, 1663, 7875)
+        let nl = (n1 + n2) * 0.5f32
+        let nr = (n1 - n2) * 0.5f32
+        let speed = a[2]
+        let thr = a[1]
+
+        // Engines: yours in the middle, each rival where it really is.
+        let blip = a[8] * a[9]
+        v8(mut a, 24.0f32 + a[0] * 124.0f32, clampf(maxf(thr, blip) - a[8] * (1.0f32 - a[9]), 0.0, 1.0), a[8], n1, n2, dt)
+        let ml = a[V8 + 40]
+        let mr = a[V8 + 41]
+        let mine = (ml + mr) * 0.5f32
+        let left = 0.0f32
+        let right = 0.0f32
+        for v in 0..5u64 {
+            let c = 16 + v * 5
+            if p[c + 2] < 0.004 && a[c + 2] < 0.004 { continue }
+            let e = engine(mut a, v + 1, (23.0f32 + v.to_f32() * 1.1f32 + a[c] * 117.0f32) * maxf(0.5, a[c + 4]), a[c + 1], 0.0, nr, dt, rate)
+            // Air dulls a distant car.
+            let k = 90 + v
+            a[k] += (e - a[k]) * clampf(0.06f32 + a[c + 2] * 0.9f32, 0.0, 1.0)
+            let s = a[k] * a[c + 2] * 1.05f32
+            left += s * (0.72f32 - 0.55f32 * a[c + 3])
+            right += s * (0.72f32 + 0.55f32 * a[c + 3])
+        }
+        let car = mine
+        music(mut a, a[14], a[14] > 0.9, smooth(0.0, 0.7, speed), 0.55f32 + 0.45f32 * a[15], n1, n2, dt)
+
+        // Straight-cut gears whine with road speed.
+        a[81] += a[13] * 21.0f32 * dt
+        a[81] -= std.f32.floor(a[81])
+        let w1 = sinf(a[81] * TAU)
+        let whine = (w1 + 0.4f32 * w1 * absf(w1)) * 0.020f32 * smooth(0.04, 0.35, speed) * (0.35f32 + 0.65f32 * maxf(thr, a[9]))
+
+        // Air over the body, wider and brighter with speed, with slow gusts.
+        a[82] += (n1 - a[82]) * 0.00012f32
+        let gust = 1.0f32 + clampf(a[82] * 34.0f32, -0.35, 0.35)
+        let wl = band(mut a, 84, nl, fw, 1.1)
+        let wr = band(mut a, 86, nr, fw, 1.1)
+        let air = speed * speed * 0.62f32 * gust
+        // Tyres on asphalt.
+        a[88] += (nl - a[88]) * 0.035f32
+        a[89] += (nr - a[89]) * 0.035f32
+        let road = smooth(0.01, 0.5, speed) * 0.85f32
+
+        // Squeal: three narrow bands that wander, over a scrubbing hiss.
+        let scrub = a[3] * (1.0f32 - a[4])
+        let bite = scrub * scrub * smooth(0.02, 0.14, speed + scrub * 0.09f32)
+        let drive = nl * bite
+        let s1 = band(mut a, 100, drive, fa, 0.030)
+        let s2 = band(mut a, 102, drive, fb, 0.036)
+        let s3 = band(mut a, 104, drive, fc, 0.08)
+        let cry = s1 * 0.34f32 + s2 * 0.24f32 + s3 * 0.16f32
+        let squeal = cry / (1.0f32 + absf(cry) * 1.6f32) + (nl - a[88]) * bite * 0.075f32
+
+        // Gravel: a dull roar with single stones hitting the floor.
+        let rough = a[4] * smooth(0.01, 0.25, speed)
+        if absf(n2) > 0.9972 - 0.004f32 * speed { a[106] = n1 }
+        a[106] *= 0.985f32
+        let stones = band(mut a, 107, a[106] * rough, fb, 0.5) * 1.5f32
+        let gl = (a[88] * 1.9f32 + nl * 0.10f32) * rough + stones
+        let gr = (a[89] * 1.9f32 + nr * 0.10f32) * rough + stones * 0.7f32
+
+        // Kerb: one thump for every painted block.
+        a[109] += a[13] * 0.62f32 * dt
+        if a[109] > 1.0 {
+            a[109] -= std.f32.floor(a[109])
+            a[110] = 1.0
+        }
+        a[110] *= 1.0f32 - 70.0f32 * dt
+        let kerb = band(mut a, 111, a[110] * a[7] * (0.6f32 + 0.4f32 * n1), ft, 0.45) * 1.35f32
+
+        // Impact: a low thud, crushed noise, then ringing panels.
+        a[75] *= hitfall
+        a[113] += (nl - a[113]) * 0.10f32
+        let thud = band(mut a, 114, a[75] * n1, ft, 0.35) * 2.4f32
+        let ring = 0.0f32
+        for q in 0..5u64 {
+            let o = 120 + q * 3
+            let f = panel(q) * TAU * dt
+            let z = a[o]
+            a[o] = (z - f * a[o + 1]) * (1.0f32 - (4.5f32 + 3.0f32 * q.to_f32()) * dt)
+            a[o + 1] += f * a[o]
+            ring += a[o + 1]
+        }
+        let crash = thud + (a[113] * 1.7f32 + nl * 0.22f32) * a[75] * a[75] * 1.3f32 + ring * 0.24f32 + a[113] * a[5] * 0.30f32
+
+        // Grandstand: many voices, swelling.
+        a[116] += (absf(n2) - 0.5f32 - a[116]) * 0.0004f32
+        let swell = clampf(1.0f32 + a[116] * 22.0f32, 0.4, 1.7) * a[10]
+        let crowd = (band(mut a, 140, nr, fch, 0.35) + band(mut a, 142, nl, fch2, 0.5) * 0.5f32) * swell * 0.34f32
+
+        // Start signal.
+        a[71] *= beepfall
+        a[76] += a[72] * dt
+        a[76] -= std.f32.floor(a[76])
+        let b = a[76] * TAU
+        let beep = (sinf(b) + 0.35f32 * sinf(b * 2.0f32) + 0.12f32 * sinf(b * 3.0f32)) * a[71] * 0.32f32
+
+        let dry = whine + squeal * 1.15f32 + kerb + crash
+        let xl = ml + dry + left + wl * air + a[88] * road + gl * 0.62f32 + crowd * (1.0f32 - 0.6f32 * a[11])
+        let xr = mr + dry + right + wr * air + a[89] * road + gr * 0.62f32 + crowd * (1.0f32 + 0.6f32 * a[11])
+
+        // Echo off hills, stands and guardrails.
+        let send = car * 0.55f32 + (left + right) * 0.35f32 + squeal * 0.4f32 + crash * 0.6f32 + beep * 0.8f32
+        let e0 = echo(mut a, 0, send, 0.0411f32 * rate, 0.70)
+        let e1 = echo(mut a, 1, send, 0.0523f32 * rate, 0.67)
+        let e2 = echo(mut a, 2, send, 0.0287f32 * rate, 0.72)
+        let e3 = echo(mut a, 3, send, 0.0389f32 * rate, 0.70)
+        let el = diffuse(mut a, 4, e0 + e2, 0.0117f32 * rate)
+        let er = diffuse(mut a, 5, e1 + e3, 0.0137f32 * rate)
+
+        // Glue: turn loud passages down gently, then round off the peaks.
+        let yl = (xl + el * 0.15f32 + beep) * a[6]
+        let yr = (xr + er * 0.15f32 + beep) * a[6]
+        let top = maxf(absf(yl), absf(yr))
+        a[77] += (top - a[77]) * (if top > a[77] { 0.004f32 } else { 0.00006f32 })
+        let g = 1.15f32 / (1.0f32 + maxf(0.0, a[77] - 0.42f32) * 0.9f32)
+        l[i] = soften(yl * g * 0.52f32 + a[MUS + 60] * a[6] * 0.46f32)
+        r[i] = soften(yr * g * 0.52f32 + a[MUS + 61] * a[6] * 0.46f32)
+    }
+}
+
+fn soften(x: f32) -> f32 { x / (1.0f32 + x * x * 0.55f32 / (1.0f32 + absf(x) * 0.55f32)) }
+fn panel(q: u64) -> f32 { if q == 0 { 187.0f32 } else if q == 1 { 341.0f32 } else if q == 2 { 612.0f32 } else if q == 3 { 1013.0f32 } else { 1719.0f32 } }
+fn tune(hz: f32, dt: f32) -> f32 { 2.0f32 * sinf(PI * minf(hz * dt, 0.16)) }
+
+// Whole-number noise: two short cycles of different length only repeat together after a minute.
+fn hiss(mut a: [f32], o: u64, m: u64, c: u64, n: u64) -> f32 {
+    let x = (a[o].to_u64() * m + c) % n
+    a[o] = x.to_f32()
+    2.0f32 * a[o] / n.to_f32() - 1.0f32
+}
+fn band(mut a: [f32], o: u64, x: f32, f: f32, q: f32) -> f32 {
+    a[o] += f * a[o + 1]
+    a[o + 1] += f * (x - a[o] - q * a[o + 1])
+    a[o + 1]
+}
+fn echo(mut a: [f32], n: u64, x: f32, len: f32, back: f32) -> f32 {
+    let o = ROOM + n * LINE
+    let at = a[200 + n].to_u64()
+    let size = minf(len, 4000.0).to_u64()
+    let y = a[o + at]
+    a[210 + n] += (y - a[210 + n]) * 0.38f32
+    a[o + at] = x + a[210 + n] * back
+    a[200 + n] = (if at + 1 >= size { 0u64 } else { at + 1 }).to_f32()
+    y
+}
+fn diffuse(mut a: [f32], n: u64, x: f32, len: f32) -> f32 {
+    let o = ROOM + n * LINE
+    let at = a[200 + n].to_u64()
+    let size = minf(len, 4000.0).to_u64()
+    let y = a[o + at] - 0.55f32 * x
+    a[o + at] = x + 0.55f32 * y
+    a[200 + n] = (if at + 1 >= size { 0u64 } else { at + 1 }).to_f32()
+    y
+}
+fn pipe(mut a: [f32], o: u64, at: u64, len: f32) -> f32 {
+    let w = len.to_u64()
+    let k = len - w.to_f32()
+    let x = a[o + (at + PIPE - w) % PIPE]
+    x + (a[o + (at + PIPE - w - 1) % PIPE] - x) * k
+}
+
+// A V8 heard through its exhaust. Each firing sends a pressure pulse down two resonant pipes; no two cylinders are alike.
+// Lifting off at high revs, and every gear change, leaves fuel to crackle in the pipe.
+fn engine(mut a: [f32], v: u64, hz: f32, thr: f32, cut: f32, n: f32, dt: f32, rate: f32) -> f32 {
+    let o = ENG + v * ENGS
+    let before = std.f32.floor(a[o])
+    a[o] += hz * 4.0f32 * dt
+    if a[o] >= 8.0 { a[o] -= 8.0f32 }
+    let cyl = std.f32.floor(a[o])
+    let rev = clampf((hz - 25.0f32) / 121.0f32, 0.0, 1.0)
+    let fire = thr * (1.0f32 - 0.9f32 * cut)
+    if cyl != before {
+        let q = (cyl.to_u64() * 5u64 + v * 3u64) % 8u64
+        // Uneven banks give the burble under the main note.
+        let bank = (if q % 2 == 0 { 0.17f32 } else { -0.17f32 }) + (if q % 4 < 2 { 0.13f32 } else { -0.13f32 })
+        a[o + 1] = 0.90f32 + 0.028f32 * q.to_f32() + bank + n * 0.12f32
+        let loose = maxf((1.0f32 - thr * 4.0f32) * smooth(0.42, 0.75, rev) * 0.30f32, cut * 0.65f32)
+        if absf(n) * 1.4f32 < loose { a[o + 2] = 0.55f32 + 0.45f32 * rev }
+    }
+    let u = a[o] - cyl
+    let rise = clampf(hz * 4.0f32 * (0.00062f32 - 0.00034f32 * fire), 0.03, 0.42)
+    let k = if u < rise { u / rise } else { 1.0f32 - (u - rise) / (1.0f32 - rise) }
+    let puff = if u < rise { k } else { k * k * (0.35f32 + 0.65f32 * k) }
+    a[o + 2] *= 1.0f32 - 210.0f32 * dt
+    let level = 0.34f32 + 0.66f32 * fire
+    let src = puff * a[o + 1] * level + n * puff * (0.05f32 + 0.17f32 * fire) + n * a[o + 2] * 2.1f32
+    a[o + 3] += (src - a[o + 3]) * 0.006f32
+    let push = src - a[o + 3]
+
+    let at = a[o + 4].to_u64()
+    let r1 = pipe(mut a, o + 64, at, minf((0.00285f32 + 0.00009f32 * v.to_f32()) * rate, 1000.0))
+    let r2 = pipe(mut a, o + 64 + PIPE, at, minf((0.00492f32 + 0.00013f32 * v.to_f32()) * rate, 1000.0))
+    a[o + 5] += (r1 - a[o + 5]) * 0.42f32
+    a[o + 6] += (r2 - a[o + 6]) * 0.26f32
+    let y1 = push - a[o + 5] * 0.58f32
+    let y2 = y1 * 0.7f32 + a[o + 6] * 0.46f32
+    a[o + 64 + at] = y1
+    a[o + 64 + PIPE + at] = y2
+    a[o + 4] = ((at + 1) % PIPE).to_f32()
+
+    // Body of the note, a hollow middle and an intake edge that opens with the throttle.
+    let low = band(mut a, o + 8, y2, 6.2f32 * 145.0f32 * dt, 0.7)
+    let mid = band(mut a, o + 10, y2, 6.2f32 * (470.0f32 + 260.0f32 * rev) * dt, 0.55)
+    let edge = band(mut a, o + 12, y1, 6.2f32 * (1500.0f32 + 900.0f32 * rev) * dt, 0.6)
+    let mix = y2 * 0.45f32 + low * 0.75f32 + mid * (0.45f32 + 0.35f32 * rev) + edge * (0.24f32 + 0.75f32 * fire)
+    // Half-speed and quarter-speed weight you feel more than hear.
+    let beat = a[o] * 0.25f32 * TAU
+    let deep = (sinf(beat) * 0.20f32 + sinf(beat * 2.0f32 + 0.8f32) * 0.17f32) * (0.45f32 + 0.55f32 * fire)
+    let hot = (mix + deep) * (1.5f32 + 1.9f32 * fire)
+    let z = hot / (1.0f32 + absf(hot))
+    let open = clampf((2300.0f32 + 3000.0f32 * rev + 5200.0f32 * fire) * dt * 6.0f32, 0.0, 0.92)
+    a[o + 14] += (z - a[o + 14]) * open
+    a[o + 15] += (a[o + 14] - a[o + 15]) * open
+    a[o + 16] += (a[o + 15] - a[o + 16]) * 0.0035f32
+    (a[o + 15] - a[o + 16]) * (0.62f32 + 0.30f32 * rev)
+}
+
+// Two exhaust banks, each with its own muffler: a dense burst of reflections, drawn once and then
+// convolved with every pulse. This is what makes a tone sound like metal pipework and not a synthesiser.
+fn exhaust(mut a: [f32], rate: f32) {
+    for b in 0..2u64 {
+        let o = V8 + 64 + b * TAPS
+        let z = 0.0f32
+        let sum = 0.0f32
+        for i in 0..TAPS {
+            let t = i.to_f32() / rate
+            let n = hiss(mut a, 65, 171, 11213, 53125) + hiss(mut a, 66, 211, 1663, 7875)
+            z += (n - z) * 0.62f32
+            let x = z * std.f32.exp(-t * 520.0f32) * 0.42f32
+            x += sinf(TAU * (410.0f32 + 37.0f32 * b.to_f32()) * t) * std.f32.exp(-t * 330.0f32) * 0.26f32
+            x += sinf(TAU * (905.0f32 + 61.0f32 * b.to_f32()) * t) * std.f32.exp(-t * 420.0f32) * 0.30f32
+            x += sinf(TAU * (1730.0f32 - 90.0f32 * b.to_f32()) * t) * std.f32.exp(-t * 640.0f32) * 0.24f32
+            x += sinf(TAU * (2900.0f32 + 140.0f32 * b.to_f32()) * t) * std.f32.exp(-t * 900.0f32) * 0.16f32
+            if i == 0 { x += 0.9f32 }
+            a[o + i] = x
+            sum += x * x
+        }
+        let g = 1.0f32 / std.f32.sqrt(sum)
+        for i in 0..TAPS { a[o + i] *= g }
+    }
+}
+
+// Your engine: a cross-plane V8. The firing order hands each bank an uneven rhythm (left, right, right, left, right,
+// left, left, right), which is where the deep burble comes from; at high revs the banks merge into a howl.
+// State at V8: 0 crank, 1 throttle memory, 2–9 bank pulses, 10–29 filters, 40/41 output.
+fn v8(mut a: [f32], hz: f32, fire: f32, cut: f32, n1: f32, n2: f32, dt: f32) {
+    let o = V8
+    let rev = clampf((hz - 24.0f32) / 124.0f32, 0.0, 1.0)
+    let was = std.f32.floor(a[o])
+    // The crank speeds up and slows down with every stroke, more so at idle.
+    a[o + 12] += (n1 - a[o + 12]) * 0.0016f32
+    let rate4 = hz * 4.0f32 * dt * (1.0f32 + a[o + 12] * (0.55f32 - 0.40f32 * rev))
+    a[o] += rate4
+    if a[o] >= 8.0 { a[o] -= 8.0f32 }
+    let cyl = std.f32.floor(a[o])
+    let slow = 1.0f32 - dt * (430.0f32 + 760.0f32 * rev)
+    let fast = 1.0f32 - minf(dt * (2600.0f32 + 5200.0f32 * fire), 0.6)
+    for b in 0..2u64 {
+        a[o + 2 + b * 4] *= slow
+        a[o + 3 + b * 4] *= fast
+    }
+    if cyl != was {
+        let q = cyl.to_u64()
+        let b = if q == 0 || q == 3 || q == 5 || q == 6 { 0u64 } else { 1u64 }
+        let amp = (0.62f32 - 0.20f32 * rev + (0.38f32 + 0.20f32 * rev) * fire) * (0.78f32 + 0.14f32 * ((q * 5u64) % 4u64).to_f32() + n2 * (0.16f32 - 0.09f32 * rev))
+        // Unburnt fuel lights in the pipe on the overrun and between gears.
+        let loose = maxf((1.0f32 - minf(fire * 5.0f32, 1.0)) * smooth(0.40, 0.72, rev) * 0.34f32, cut * 0.55f32)
+        if absf(n1) < loose { amp += 1.3f32 + 1.2f32 * absf(n2) }
+        // Start the pulse at its exact moment inside this sample, which keeps the note clean.
+        let late = (a[o] - cyl) / maxf(rate4, 0.0001)
+        a[o + 2 + b * 4] += amp * (1.0f32 - late * (1.0f32 - slow))
+        a[o + 3 + b * 4] += amp * (1.0f32 - late * (1.0f32 - fast))
+    }
+    let at = a[o + 1].to_u64()
+    let bite = 0.60f32 + 0.40f32 * fire
+    for b in 0..2u64 {
+        let p = a[o + 2 + b * 4] - a[o + 3 + b * 4]
+        let edge = p - a[o + 4 + b * 4]
+        a[o + 4 + b * 4] = p
+        // Gas rushing past the valves hisses in time with the pulses.
+        let gas = (if b == 0 { n1 } else { n2 }) * p * (0.16f32 + 0.12f32 * fire)
+        a[o + 5 + b * 4] += (p - a[o + 5 + b * 4]) * 0.004f32
+        let x = (p - a[o + 5 + b * 4]) * 0.55f32 + edge * (1.3f32 + 2.2f32 * bite) + gas
+        let h = V8 + 64 + 2 * TAPS + b * 2 * TAPS
+        a[h + at] = x
+        a[h + at + TAPS] = x
+        let ir = V8 + 64 + b * TAPS
+        let y = 0.0f32
+        let from = h + at + TAPS
+        for i in 0..TAPS { y += a[from - i] * a[ir + i] }
+        a[o + 14 + b] = y
+    }
+    a[o + 1] = (if at + 1 >= TAPS { 0u64 } else { at + 1 }).to_f32()
+    for b in 0..2u64 {
+        let y = a[o + 14 + b] * 0.64f32 + a[o + 15 - b] * 0.36f32
+        // Chest, throat and bark.
+        let chest = band(mut a, o + 16 + b * 6, y, 6.2f32 * (120.0f32 + 60.0f32 * rev) * dt, 0.7)
+        let throat = band(mut a, o + 18 + b * 6, y, 6.2f32 * (520.0f32 + 420.0f32 * rev) * dt, 0.6)
+        let bark = band(mut a, o + 20 + b * 6, y, 6.2f32 * (1900.0f32 + 900.0f32 * rev) * dt, 0.7)
+        let hot = (y * 0.50f32 + chest * 0.55f32 + throat * (0.55f32 + 0.45f32 * rev) + bark * (0.45f32 + 0.65f32 * fire)) * (3.4f32 - 1.3f32 * rev + (0.9f32 + 1.3f32 * rev) * fire)
+        let z = hot / (1.0f32 + absf(hot))
+        a[o + 28 + b * 2] += (z - a[o + 28 + b * 2]) * clampf((5200.0f32 + 8000.0f32 * fire + 2500.0f32 * rev) * dt * 5.0f32, 0.0, 0.95)
+        a[o + 29 + b * 2] += (a[o + 28 + b * 2] - a[o + 29 + b * 2]) * 0.005f32
+        a[o + 40 + b] = (a[o + 28 + b * 2] - a[o + 29 + b * 2]) * (0.46f32 + 0.20f32 * fire + 0.06f32 * rev)
+    }
+}

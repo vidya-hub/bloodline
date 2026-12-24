@@ -1,0 +1,478 @@
+namespace game
+
+// Vertex: position 3, normal 3, uv 2, material + 3 spare. 12 floats.
+pub struct Mesh { v: Vec<f32>, ix: Vec<u32> }
+
+pub fn Mesh.empty() -> Mesh { Mesh { v: [], ix: [] } }
+pub fn Mesh.count(m: Mesh) -> u32 { (m.v.len() / 12).to_u32() }
+pub fn Mesh.put(mut m: Mesh, p: V3, n: V3, u: f32, v: f32, mat: f32, a: f32, b: f32, c: f32) -> u32 {
+    let id = m.count()
+    m.v.push(p.x)
+    m.v.push(p.y)
+    m.v.push(p.z)
+    m.v.push(n.x)
+    m.v.push(n.y)
+    m.v.push(n.z)
+    m.v.push(u)
+    m.v.push(v)
+    m.v.push(mat)
+    m.v.push(a)
+    m.v.push(b)
+    m.v.push(c)
+    id
+}
+fn at3(m: Mesh, i: u32, k: u64) -> V3 {
+    let o = i.to_u64() * 12 + k
+    v3(m.v[o], m.v[o + 1], m.v[o + 2])
+}
+/// Adds a triangle, turned so its face agrees with the vertex normals.
+pub fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) {
+    let pa = at3(m, a, 0)
+    let face = at3(m, b, 0).sub(pa).cross(at3(m, c, 0).sub(pa))
+    if face.dot(face) < 0.0000000001f32 { return }
+    let n = at3(m, a, 3).add(at3(m, b, 3)).add(at3(m, c, 3))
+    m.ix.push(a)
+    if face.dot(n) >= 0.0 {
+        m.ix.push(b)
+        m.ix.push(c)
+    } else {
+        m.ix.push(c)
+        m.ix.push(b)
+    }
+}
+pub fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    m.tri(a, b, c)
+    m.tri(a, c, d)
+}
+pub fn Mesh.flat(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, n: V3, mat: f32, extra: f32) {
+    let i = m.put(a, n, 0.0, 0.0, mat, extra, 0.0, 0.0)
+    m.put(b, n, 1.0, 0.0, mat, extra, 0.0, 0.0)
+    m.put(c, n, 1.0, 1.0, mat, extra, 0.0, 0.0)
+    m.put(d, n, 0.0, 1.0, mat, extra, 0.0, 0.0)
+    m.quad(i, i + 1, i + 2, i + 3)
+}
+/// Box from centre, three half-axes.
+pub fn Mesh.cuboid(mut m: Mesh, c: V3, x: V3, y: V3, z: V3, mat: f32, extra: f32) {
+    slab(mut m, c, x, y, z, mat, extra)
+    slab(mut m, c, y, z, x, mat, extra)
+    slab(mut m, c, z, x, y, mat, extra)
+}
+fn slab(mut m: Mesh, c: V3, x: V3, y: V3, z: V3, mat: f32, extra: f32) {
+    for k in 0..2u64 {
+        let s = if k == 0 { 1.0f32 } else { -1.0f32 }
+        let o = c.mad(z, s)
+        m.flat(o.sub(x).sub(y), o.add(x).sub(y), o.add(x).add(y), o.sub(x).add(y), z.mul(s).norm(), mat, extra)
+    }
+}
+pub fn Mesh.brick(mut m: Mesh, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, mat: f32, extra: f32) {
+    m.cuboid(v3(x, y, z), v3(hx, 0.0, 0.0), v3(0.0, hy, 0.0), v3(0.0, 0.0, hz), mat, extra)
+}
+/// Surface of revolution round `axis`; profile holds (along, radius, material) triples.
+pub fn Mesh.lathe(mut m: Mesh, c: V3, axis: V3, side: V3, prof: [f32], seg: u64) {
+    let up = axis.cross(side)
+    let rows = prof.len() / 3
+    let i = 0u64
+    while i + 1 < rows {
+        let a0 = prof[i * 3]
+        let r0 = prof[i * 3 + 1]
+        let a1 = prof[i * 3 + 3]
+        let r1 = prof[i * 3 + 4]
+        let mat = prof[i * 3 + 2]
+        // Shared normals where the profile bends gently, hard edges elsewhere.
+        let n0 = bend(prof, i, true)
+        let n1 = bend(prof, i, false)
+        let base = m.count()
+        for s in 0..(seg + 1) {
+            let t = TAU * s.to_f32() / seg.to_f32()
+            let d = side.mul(cosf(t)).mad(up, sinf(t))
+            m.put(c.mad(axis, a0).mad(d, r0), d.mul(n0.y).mad(axis, n0.x).norm(), s.to_f32() / seg.to_f32(), 0.0, mat, r0, 0.0, 0.0)
+            m.put(c.mad(axis, a1).mad(d, r1), d.mul(n1.y).mad(axis, n1.x).norm(), s.to_f32() / seg.to_f32(), 1.0, mat, r1, 0.0, 0.0)
+        }
+        for s in 0..seg.to_u32() { m.quad(base + s * 2, base + s * 2 + 2, base + s * 2 + 3, base + s * 2 + 1) }
+        i += 1
+    }
+}
+fn seg_normal(p: [f32], i: u64) -> V3 {
+    let da = p[i * 3 + 3] - p[i * 3]
+    let dr = p[i * 3 + 4] - p[i * 3 + 1]
+    v3(-dr, da, 0.0).norm()
+}
+fn bend(p: [f32], i: u64, first: bool) -> V3 {
+    let n = seg_normal(p, i)
+    let rows = p.len() / 3
+    if first && i > 0 {
+        let q = seg_normal(p, i - 1)
+        if q.dot(n) > 0.72 { return n.add(q).norm() }
+    }
+    if !first && i + 2 < rows {
+        let q = seg_normal(p, i + 1)
+        if q.dot(n) > 0.72 { return n.add(q).norm() }
+    }
+    n
+}
+pub fn Mesh.ball(mut m: Mesh, c: V3, r: V3, seg: u64, rows: u64, mat: f32, extra: f32) {
+    let base = m.count()
+    for j in 0..(rows + 1) {
+        let a = PI * j.to_f32() / rows.to_f32()
+        for i in 0..(seg + 1) {
+            let t = TAU * i.to_f32() / seg.to_f32()
+            let d = v3(sinf(a) * cosf(t), cosf(a), sinf(a) * sinf(t))
+            m.put(v3(c.x + d.x * r.x, c.y + d.y * r.y, c.z + d.z * r.z), v3(d.x / r.x, d.y / r.y, d.z / r.z).norm(), i.to_f32() / seg.to_f32(), j.to_f32() / rows.to_f32(), mat, extra, 0.0, 0.0)
+        }
+    }
+    let w = (seg + 1).to_u32()
+    for j in 0..rows.to_u32() {
+        for i in 0..seg.to_u32() { m.quad(base + j * w + i, base + j * w + i + 1, base + (j + 1) * w + i + 1, base + (j + 1) * w + i) }
+    }
+}
+
+fn terrain(w: [f32], outer: bool) -> Mesh {
+    let m = Mesh.empty()
+    let n = if outer { 220u64 } else { HN }
+    let cell = if outer { 46.0f32 } else { HCELL }
+    let mid = 0.5f32 * (n - 1).to_f32()
+    let edge = 0.5f32 * (HN - 1).to_f32() * HCELL - 60.0f32
+    let h: Vec<f32> = []
+    for j in 0..n {
+        for i in 0..n {
+            if outer {
+                let x = (i.to_f32() - mid) * cell
+                let z = (j.to_f32() - mid) * cell
+                let y = land(x, z)
+                // Tuck the coarse land under the detailed patch.
+                let inside = maxf(absf(x), absf(z)) < edge
+                h.push(if inside { y - 90.0f32 } else { y - 0.5f32 })
+            } else { h.push(w[HOFF + (j * n + i) * 2]) }
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let l = if i > 0 { i - 1 } else { i }
+            let r = if i + 1 < n { i + 1 } else { i }
+            let d = if j > 0 { j - 1 } else { j }
+            let u = if j + 1 < n { j + 1 } else { j }
+            let dx = (h[j * n + r] - h[j * n + l]) / ((r - l).to_f32() * cell)
+            let dz = (h[u * n + i] - h[d * n + i]) / ((u - d).to_f32() * cell)
+            let road = if outer { 900.0f32 } else { w[HOFF + (j * n + i) * 2 + 1] }
+            m.put(v3((i.to_f32() - mid) * cell, h[j * n + i], (j.to_f32() - mid) * cell), v3(-dx, 1.0, -dz).norm(), 0.0, 0.0, 0.0, road, 0.0, 0.0)
+        }
+    }
+    let q = n.to_u32()
+    for j in 0..(q - 1) {
+        for i in 0..(q - 1) {
+            let a = j * q + i
+            // Fully submerged cells never show.
+            if h[a.to_u64()] < -9.0 && h[(a + q + 1).to_u64()] < -9.0 { continue }
+            m.quad(a, a + 1, a + q + 1, a + q)
+        }
+    }
+    m
+}
+
+// Lateral position, height, and the shading zone of each road strip vertex.
+const STRIP: [f32; 33] = [
+    -14.5f32, -2.6f32, 3.0f32, -11.8f32, -0.10f32, 3.0f32, -8.6f32, 0.0f32, 2.0f32, -7.0f32, 0.0f32, 1.0f32,
+    -3.5f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 3.5f32, 0.0f32, 0.0f32, 7.0f32, 0.0f32, 1.0f32,
+    8.6f32, 0.0f32, 2.0f32, 11.8f32, -0.10f32, 3.0f32, 14.5f32, -2.6f32, 3.0f32]
+
+fn road(w: [f32]) -> Mesh {
+    let m = Mesh.empty()
+    for i in 0..(TN + 1) {
+        let p = tpos(w, i)
+        let r = tright(w, i)
+        let up = r.cross(ttan(w, i)).norm()
+        let s = if i == TN { tk(w, 0, 13) } else { tk(w, i, 9) }
+        for k in 0..11u64 {
+            let lat = STRIP[k * 3]
+            m.put(p.mad(r, lat).mad(up, STRIP[k * 3 + 1]), up, lat, s, STRIP[k * 3 + 2], tk(w, i, 10), tk(w, i, 12), 0.0)
+        }
+    }
+    for i in 0..TN.to_u32() {
+        for k in 0..10u32 { m.quad(i * 11 + k, i * 11 + k + 1, (i + 1) * 11 + k + 1, (i + 1) * 11 + k) }
+    }
+    m
+}
+
+// Kerbs and guardrails, swept along the circuit.
+fn trackside(w: [f32]) -> Mesh {
+    let m = Mesh.empty()
+    for side in 0..2u64 {
+        let sg = if side == 0 { -1.0f32 } else { 1.0f32 }
+        // Raised kerb on the inside of a corner and at its exit.
+        for i in 0..TN {
+            let k = maxf(absf(tk(w, i, 10)), absf(tk(w, i + 1, 10)))
+            if k < 0.0062 { continue }
+            let a = tpos(w, i)
+            let b = tpos(w, i + 1)
+            let ra = tright(w, i).mul(sg)
+            let rb = tright(w, i + 1).mul(sg)
+            let up = tright(w, i).cross(ttan(w, i)).norm()
+            let tilt = up.mad(ra, -0.10).norm()
+            let s = tk(w, i, 9)
+            let base = m.count()
+            m.put(a.mad(ra, 6.95).mad(up, 0.004), tilt, 0.0, s, 30.0, 0.0, 0.0, 0.0)
+            m.put(a.mad(ra, 7.85).mad(up, 0.085), tilt, 1.0, s, 30.0, 0.0, 0.0, 0.0)
+            m.put(b.mad(rb, 7.85).mad(up, 0.085), tilt, 1.0, s + 3.0f32, 30.0, 0.0, 0.0, 0.0)
+            m.put(b.mad(rb, 6.95).mad(up, 0.004), tilt, 0.0, s + 3.0f32, 30.0, 0.0, 0.0, 0.0)
+            m.quad(base, base + 1, base + 2, base + 3)
+            m.flat(a.mad(ra, 7.85).mad(up, 0.085), b.mad(rb, 7.85).mad(up, 0.085), b.mad(rb, 7.95).mad(up, -0.02), a.mad(ra, 7.95).mad(up, -0.02), ra, 22.0, 0.0)
+        }
+        // W-beam: the profile faces the road.
+        let prof: [f32; 14] = [0.40f32, 0.05f32, 0.46f32, -0.03f32, 0.53f32, -0.03f32, 0.59f32, 0.05f32, 0.65f32, -0.03f32, 0.72f32, -0.03f32, 0.78f32, 0.05f32]
+        for i in 0..TN {
+            let a = tpos(w, i)
+            let b = tpos(w, i + 1)
+            let ra = tright(w, i).mul(sg)
+            let rb = tright(w, i + 1).mul(sg)
+            let up = v3(0.0, 1.0, 0.0)
+            for q in 0..6u64 {
+                let y0 = prof[q * 2]
+                let y1 = prof[q * 2 + 2]
+                let o0 = RAIL + prof[q * 2 + 1]
+                let o1 = RAIL + prof[q * 2 + 3]
+                let n = ra.mul(-(y1 - y0)).mad(up, o1 - o0).norm()
+                let base = m.count()
+                m.put(a.mad(ra, o0).mad(up, y0), n, 0.0, tk(w, i, 9), 20.0, 0.0, 0.0, 0.0)
+                m.put(a.mad(ra, o1).mad(up, y1), n, 1.0, tk(w, i, 9), 20.0, 0.0, 0.0, 0.0)
+                m.put(b.mad(rb, o1).mad(up, y1), n, 1.0, tk(w, i, 9) + 3.0f32, 20.0, 0.0, 0.0, 0.0)
+                m.put(b.mad(rb, o0).mad(up, y0), n, 0.0, tk(w, i, 9) + 3.0f32, 20.0, 0.0, 0.0, 0.0)
+                m.quad(base, base + 1, base + 2, base + 3)
+            }
+            m.flat(a.mad(ra, RAIL + 0.07f32).mad(up, 0.40), b.mad(rb, RAIL + 0.07f32).mad(up, 0.40), b.mad(rb, RAIL + 0.07f32).mad(up, 0.78), a.mad(ra, RAIL + 0.07f32).mad(up, 0.78), ra, 20.0, 0.0)
+            let t = ttan(w, i)
+            m.cuboid(a.mad(ra, RAIL + 0.15f32).mad(up, 0.28), ra.mul(0.07), v3(0.0, 0.46, 0.0), t.mul(0.05), 21.0, 0.0)
+        }
+    }
+    m
+}
+
+fn leaf(mut m: Mesh, mut r: Rng, c: V3, n: V3, size: f32, mat: f32, dark: f32) {
+    let a = v3(r.span(-1.0, 1.0), r.span(-0.6, 0.6), r.span(-1.0, 1.0)).norm()
+    let side = a.cross(n.add(v3(0.01, 0.0, 0.02))).norm()
+    let up = side.cross(a).norm()
+    let tint = r.next()
+    let i = m.put(c.mad(side, -size).mad(up, -size), n, 0.0, 0.0, mat, dark, tint, 0.0)
+    m.put(c.mad(side, size).mad(up, -size), n, 1.0, 0.0, mat, dark, tint, 0.0)
+    m.put(c.mad(side, size).mad(up, size), n, 1.0, 1.0, mat, dark, tint, 0.0)
+    m.put(c.mad(side, -size).mad(up, size), n, 0.0, 1.0, mat, dark, tint, 0.0)
+    m.quad(i, i + 1, i + 2, i + 3)
+}
+fn crown(mut m: Mesh, mut r: Rng, c: V3, rad: V3, count: u64, size: f32) {
+    for _i in 0..count {
+        let d = v3(r.span(-1.0, 1.0), r.span(-1.0, 1.0), r.span(-1.0, 1.0)).norm()
+        let k = 0.45f32 + 0.55f32 * sqrtf(r.next())
+        let p = v3(c.x + d.x * rad.x * k, c.y + d.y * rad.y * k, c.z + d.z * rad.z * k)
+        let dark = clampf((k - 0.4f32) * 1.1f32 + d.y * 0.32f32 + 0.12f32, 0.12, 1.0)
+        let grown = size * r.span(0.7, 1.25)
+        leaf(mut m, mut r, p, v3(d.x / rad.x, d.y / rad.y + 0.12f32, d.z / rad.z).norm(), grown, 26.0, dark)
+    }
+}
+fn tree(kind: u32, far: bool) -> Mesh {
+    let m = Mesh.empty()
+    let r = Rng { s: 700u32 + kind }
+    let up = v3(0.0, 1.0, 0.0)
+    let side = v3(1.0, 0.0, 0.0)
+    let seg = if far { 5u64 } else { 9u64 }
+    if kind == 0 {
+        let prof: [f32; 12] = [-0.5f32, 0.34f32, 27.0f32, 2.2f32, 0.22f32, 27.0f32, 5.0f32, 0.17f32, 27.0f32, 7.0f32, 0.10f32, 27.0f32]
+        m.lathe(v3(0.0, 0.0, 0.0), up, side, prof, seg)
+        let blobs = 7u64
+        for b in 0..blobs {
+            let a = TAU * b.to_f32() / 6.0f32 + 0.4f32
+            let rr = if b == 6 { 0.0f32 } else { 2.0f32 }
+            let c = v3(cosf(a) * rr, 7.0f32 + (if b == 6 { 0.75f32 } else { r.span(-0.25, 0.35) }), sinf(a) * rr)
+            crown(mut m, mut r, c, v3(1.75, 0.95, 1.75), if far { 26u64 } else { 125u64 }, if far { 0.78f32 } else { 0.40f32 })
+            if !far {
+                let mid = v3(0.0, 4.6, 0.0)
+                let dir = c.sub(mid)
+                m.cuboid(mid.mad(dir, 0.45), v3(0.05, 0.0, 0.03), dir.mul(0.45), v3(-0.03, 0.0, 0.05), 27.0, 0.0)
+            }
+        }
+    } else if kind == 1 {
+        let prof: [f32; 6] = [-0.5f32, 0.16f32, 27.0f32, 1.6f32, 0.13f32, 27.0f32]
+        m.lathe(v3(0.0, 0.0, 0.0), up, side, prof, seg)
+        for b in 0..6u64 {
+            let t = b.to_f32() / 5.0f32
+            let rad = 0.98f32 * (1.0f32 - 0.80f32 * t * t)
+            crown(mut m, mut r, v3(0.0, 1.5f32 + t * 6.4f32, 0.0), v3(rad, 1.15, rad), if far { 18u64 } else { 92u64 }, if far { 0.62f32 } else { 0.32f32 })
+        }
+    } else {
+        for b in 0..3u64 {
+            let c = v3(r.span(-0.7, 0.7), 0.5, r.span(-0.7, 0.7))
+            crown(mut m, mut r, c, v3(1.0, 0.72, 1.0), if far { 14u64 } else { 78u64 }, if far { 0.5f32 } else { 0.25f32 })
+            if b > 5 { break }
+        }
+    }
+    m
+}
+
+fn house() -> Mesh {
+    let m = Mesh.empty()
+    wing(mut m, 0.0, 0.0, 4.2, 3.2, 6.2)
+    wing(mut m, 5.0, 1.0, 2.6, 2.6, 3.8)
+    m.brick(-2.4, 8.4, 1.0, 0.35, 1.0, 0.35, 24.0, 0.0)
+    m
+}
+fn wing(mut m: Mesh, x: f32, z: f32, hx: f32, hz: f32, h: f32) {
+    m.brick(x, h * 0.5f32, z, hx, h * 0.5f32, hz, 24.0, 0.0)
+    let e = 0.45f32
+    let top = h + hz * 0.52f32
+    let slope = v3(0.0, hz + e, hz * 0.52f32).norm()
+    m.flat(v3(x - hx - e, h - 0.1f32, z + hz + e), v3(x + hx + e, h - 0.1f32, z + hz + e), v3(x + hx + e, top, z), v3(x - hx - e, top, z), slope, 25.0, 0.0)
+    m.flat(v3(x - hx - e, h - 0.1f32, z - hz - e), v3(x + hx + e, h - 0.1f32, z - hz - e), v3(x + hx + e, top, z), v3(x - hx - e, top, z), v3(0.0, slope.y, -slope.z), 25.0, 0.0)
+    for s in 0..2u64 {
+        let q = if s == 0 { -1.0f32 } else { 1.0f32 }
+        let n = v3(q, 0.0, 0.0)
+        let i = m.put(v3(x + hx * q, h, z - hz), n, 0.0, 0.0, 24.0, 0.0, 0.0, 0.0)
+        m.put(v3(x + hx * q, h, z + hz), n, 0.0, 0.0, 24.0, 0.0, 0.0, 0.0)
+        m.put(v3(x + hx * q, top - 0.1f32, z), n, 0.0, 0.0, 24.0, 0.0, 0.0, 0.0)
+        m.tri(i, i + 1, i + 2)
+        // Windows, slightly proud of the wall.
+        let row = 0.0f32
+        while row * 2.8f32 + 2.6f32 < h + 0.6f32 {
+            for c in 0..3u64 {
+                let u = (c.to_f32() - 1.0f32) * hx * 0.60f32
+                m.brick(x + u, 1.7f32 + row * 2.8f32, z + hz * q, 0.42, 0.68, 0.05, 29.0, 0.0)
+                m.brick(x + u - 0.66f32, 1.7f32 + row * 2.8f32, z + hz * q, 0.20, 0.72, 0.09, 28.0, 0.0)
+                m.brick(x + u + 0.66f32, 1.7f32 + row * 2.8f32, z + hz * q, 0.20, 0.72, 0.09, 28.0, 0.0)
+            }
+            row += 1.0f32
+        }
+    }
+}
+fn rock() -> Mesh {
+    let m = Mesh.empty()
+    m.ball(v3(0.0, 0.3, 0.0), v3(1.3, 0.95, 1.05), 11, 7, 31.0, 0.0)
+    let i = 0u64
+    while i < m.v.len() {
+        let k = 0.78f32 + 0.5f32 * noise(m.v[i] * 1.7f32 + m.v[i + 1] * 1.3f32 + 9.0f32, m.v[i + 2] * 1.7f32 - m.v[i + 1] * 0.7f32 + 5.0f32, 6u32)
+        m.v[i] *= k
+        m.v[i + 1] *= k
+        m.v[i + 2] *= k
+        i += 12
+    }
+    m
+}
+fn lamp() -> Mesh {
+    let m = Mesh.empty()
+    let prof: [f32; 9] = [-0.8f32, 0.10f32, 32.0f32, 0.6f32, 0.08f32, 32.0f32, 7.4f32, 0.05f32, 32.0f32]
+    m.lathe(v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), prof, 8)
+    m.cuboid(v3(-0.85, 7.55, 0.0), v3(0.95, 0.16, 0.0), v3(-0.007, 0.04, 0.0), v3(0.0, 0.0, 0.05), 32.0, 0.0)
+    m.cuboid(v3(-1.95, 7.72, 0.0), v3(0.42, 0.03, 0.0), v3(-0.004, 0.05, 0.0), v3(0.0, 0.0, 0.14), 32.0, 0.0)
+    m.brick(-1.95, 7.655, 0.0, 0.34, 0.012, 0.10, 33.0, 0.0)
+    m
+}
+fn chevron() -> Mesh {
+    let m = Mesh.empty()
+    m.brick(0.0, 1.15, 0.0, 0.80, 0.52, 0.03, 34.0, 0.0)
+    m.brick(-0.5, 0.2, 0.05, 0.04, 0.8, 0.03, 32.0, 0.0)
+    m.brick(0.5, 0.2, 0.05, 0.04, 0.8, 0.03, 32.0, 0.0)
+    m
+}
+fn gantry() -> Mesh {
+    let m = Mesh.empty()
+    for s in 0..2u64 {
+        let q = if s == 0 { -1.0f32 } else { 1.0f32 }
+        m.brick(q * 12.2f32, 3.9, 0.0, 0.42, 4.6, 0.42, 23.0, 1.0)
+        m.brick(q * 12.2f32, -0.2, 0.0, 0.9, 0.7, 0.9, 22.0, 0.0)
+    }
+    m.brick(0.0, 7.7, 0.0, 12.6, 1.0, 0.36, 23.0, 0.0)
+    m.brick(0.0, 6.62, 0.0, 12.0, 0.05, 0.24, 21.0, 0.0)
+    for k in 0..5u64 { m.ball(v3((k.to_f32() - 2.0f32) * 0.95f32, 6.2, -0.05), v3(0.30, 0.30, 0.30), 14, 8, 35.0, k.to_f32()) }
+    m.brick(0.0, 6.2, 0.18, 2.6, 0.46, 0.10, 32.0, 0.0)
+    m
+}
+fn lighthouse() -> Mesh {
+    let m = Mesh.empty()
+    let prof: [f32; 27] = [0.0f32, 4.4f32, 36.0f32, 24.0f32, 2.7f32, 36.0f32, 24.2f32, 3.7f32, 22.0f32, 25.0f32, 3.7f32, 22.0f32, 25.0f32, 2.0f32, 33.0f32, 28.2f32, 2.0f32, 25.0f32, 28.2f32, 2.6f32, 25.0f32, 30.4f32, 0.3f32, 25.0f32, 31.5f32, 0.05f32, 25.0f32]
+    m.lathe(v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), prof, 28)
+    m
+}
+fn grandstand() -> Mesh {
+    let m = Mesh.empty()
+    for r in 0..7u64 {
+        let f = r.to_f32()
+        m.brick(f * 1.0f32 * -1.0f32, 0.6f32 + f * 0.32f32, 0.0, 0.52, 0.6f32 + f * 0.32f32, 11.5, 22.0, 0.0)
+        m.brick(f * -1.0f32 - 0.1f32, 1.62f32 + f * 0.64f32, 0.0, 0.14, 0.42, 11.3, 37.0, f)
+    }
+    for k in 0..5u64 { m.brick(-7.4, 4.6, (k.to_f32() - 2.0f32) * 5.4f32, 0.12, 4.6, 0.12, 32.0, 0.0) }
+    m.cuboid(v3(-3.8, 9.3, 0.0), v3(4.6, 0.55, 0.0), v3(-0.01, 0.10, 0.0), v3(0.0, 0.0, 12.2), 24.0, 0.0)
+    m.brick(0.72, 0.75, 0.0, 0.06, 0.75, 11.5, 23.0, 1.0)
+    m
+}
+fn blade() -> Mesh {
+    let m = Mesh.empty()
+    let n = v3(0.0, 1.0, 0.0)
+    for k in 0..3u64 {
+        let a = k.to_f32() * 2.1f32
+        let d = v3(cosf(a), 0.0, sinf(a))
+        let o = v3(cosf(a + 1.0f32) * 0.10f32, 0.0, sinf(a + 1.0f32) * 0.10f32)
+        let b = m.put(o.mad(d, -0.035), n, 0.0, 0.0, a, 0.0, 0.0, 0.0)
+        m.put(o.mad(d, 0.035), n, 1.0, 0.0, a, 0.0, 0.0, 0.0)
+        m.put(o.mad(d, 0.022).add(v3(0.0, 0.55, 0.0)), n, 1.0, 0.55, a, 0.0, 0.0, 0.0)
+        m.put(o.mad(d, -0.022).add(v3(0.0, 0.55, 0.0)), n, 0.0, 0.55, a, 0.0, 0.0, 0.0)
+        m.put(o.add(v3(0.0, 1.0, 0.0)), n, 0.5, 1.0, a, 0.0, 0.0, 0.0)
+        m.quad(b, b + 1, b + 2, b + 3)
+        m.tri(b + 3, b + 2, b + 4)
+    }
+    m
+}
+fn card() -> Mesh {
+    let m = Mesh.empty()
+    let n = v3(0.0, 0.0, 1.0)
+    m.flat(v3(-1.0, -1.0, 0.0), v3(1.0, -1.0, 0.0), v3(1.0, 1.0, 0.0), v3(-1.0, 1.0, 0.0), n, 0.0, 0.0)
+    m
+}
+
+pub const M_TERRAIN: u32 = 0
+pub const M_OUTER: u32 = 1
+pub const M_ROAD: u32 = 2
+pub const M_TRACKSIDE: u32 = 3
+pub const M_BODY: u32 = 4
+pub const M_WHEEL: u32 = 5
+pub const M_TREE: u32 = 6     // three kinds, near then far: 6..12
+pub const M_PROP: u32 = 12    // kinds 3..10 map to 12..19
+pub const M_BLADE: u32 = 19
+pub const M_CARD: u32 = 20
+pub const M_COUNT: u32 = 21
+
+fn make(id: u32, w: [f32]) -> Mesh {
+    match id {
+        0 => terrain(w, false),
+        1 => terrain(w, true),
+        2 => road(w),
+        3 => trackside(w),
+        4 => car_body(),
+        5 => car_wheel(),
+        6 => tree(0, false),
+        7 => tree(0, true),
+        8 => tree(1, false),
+        9 => tree(1, true),
+        10 => tree(2, false),
+        11 => tree(2, true),
+        12 => house(),
+        13 => rock(),
+        14 => lamp(),
+        15 => chevron(),
+        16 => gantry(),
+        17 => lighthouse(),
+        18 => grandstand(),
+        19 => blade(),
+        _ => card(),
+    }
+}
+
+@export("g_mesh_count")
+pub fn g_mesh_count() -> u32 { M_COUNT }
+
+/// Writes vertices and indices; `size` receives the two lengths. Returns 0 when a buffer is too small.
+@export("g_mesh")
+pub fn g_mesh(id: u32, w: [f32], mut v: [f32], mut ix: [u32], mut size: [u32]) -> u32 {
+    let m = make(id, w)
+    size[0] = m.v.len().to_u32()
+    size[1] = m.ix.len().to_u32()
+    if m.v.len() > v.len() || m.ix.len() > ix.len() { return 0 }
+    for i in 0..m.v.len() { v[i] = m.v[i] }
+    for i in 0..m.ix.len() { ix[i] = m.ix[i] }
+    1
+}

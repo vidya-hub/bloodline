@@ -1,0 +1,524 @@
+namespace game
+
+// The renderer. Each frame becomes a flat list of commands: [op, length, payload...].
+const OP_PASS: f32 = 1.0f32    // target, clear, width, height, layer
+const OP_PROG: f32 = 2.0f32
+const OP_VIEW: f32 = 3.0f32
+const OP_FRAME: f32 = 4.0f32
+const OP_DATA: f32 = 5.0f32
+const OP_TEX: f32 = 6.0f32     // unit, texture
+const OP_INST: f32 = 7.0f32
+const OP_DRAW: f32 = 8.0f32    // mesh, instances
+const OP_STATE: f32 = 9.0f32   // blend, depth test, depth write, cull
+const OP_RESOLVE: f32 = 10.0f32
+const OP_MIPS: f32 = 11.0f32
+const OP_FULL: f32 = 12.0f32
+
+const T_SCREEN: f32 = 0.0f32
+const T_MAIN: f32 = 1.0f32
+const T_SH0: f32 = 2.0f32
+const T_SH1: f32 = 3.0f32
+const T_ENV: f32 = 4.0f32
+const T_AO: f32 = 5.0f32
+const T_BLOOM: f32 = 6.0f32
+
+const X_SH0: f32 = 22.0f32
+const X_ENV: f32 = 24.0f32
+const X_HDR: f32 = 25.0f32
+const X_DEPTH: f32 = 26.0f32
+const X_AO: f32 = 27.0f32
+const X_BLOOM: f32 = 30.0f32
+const X_DUMMY: f32 = 36.0f32
+
+pub struct Cam { eye: V3, r: V3, u: V3, f: V3, tx: f32, ty: f32, near: f32, far: f32, ortho: f32 }
+
+struct Out { n: u64 }
+
+fn w1(mut b: [f32], mut o: Out, x: f32) {
+    if o.n < b.len() { b[o.n] = x }
+    o.n += 1
+}
+fn w3(mut b: [f32], mut o: Out, v: V3, x: f32) {
+    w1(mut b, mut o, v.x)
+    w1(mut b, mut o, v.y)
+    w1(mut b, mut o, v.z)
+    w1(mut b, mut o, x)
+}
+fn op(mut b: [f32], mut o: Out, code: f32, len: f32) {
+    w1(mut b, mut o, code)
+    w1(mut b, mut o, len)
+}
+fn pass(mut b: [f32], mut o: Out, target: f32, clear: f32, w: f32, h: f32, layer: f32) {
+    op(mut b, mut o, OP_PASS, 5.0)
+    w1(mut b, mut o, target)
+    w1(mut b, mut o, clear)
+    w1(mut b, mut o, w)
+    w1(mut b, mut o, h)
+    w1(mut b, mut o, layer)
+}
+fn prog(mut b: [f32], mut o: Out, id: u32) {
+    op(mut b, mut o, OP_PROG, 1.0)
+    w1(mut b, mut o, id.to_f32())
+}
+fn tex(mut b: [f32], mut o: Out, unit: f32, id: f32) {
+    op(mut b, mut o, OP_TEX, 2.0)
+    w1(mut b, mut o, unit)
+    w1(mut b, mut o, id)
+}
+fn state(mut b: [f32], mut o: Out, blend: f32, depth: f32, write: f32, cull: f32) {
+    op(mut b, mut o, OP_STATE, 4.0)
+    w1(mut b, mut o, blend)
+    w1(mut b, mut o, depth)
+    w1(mut b, mut o, write)
+    w1(mut b, mut o, cull)
+}
+fn data(mut b: [f32], mut o: Out, x: f32, y: f32, z: f32, w: f32) {
+    op(mut b, mut o, OP_DATA, 4.0)
+    w1(mut b, mut o, x)
+    w1(mut b, mut o, y)
+    w1(mut b, mut o, z)
+    w1(mut b, mut o, w)
+}
+fn draw(mut b: [f32], mut o: Out, mesh: u32, count: f32) {
+    op(mut b, mut o, OP_DRAW, 2.0)
+    w1(mut b, mut o, mesh.to_f32())
+    w1(mut b, mut o, count)
+}
+fn full(mut b: [f32], mut o: Out) { op(mut b, mut o, OP_FULL, 0.0) }
+fn inst(mut b: [f32], mut o: Out, x: V3, y: V3, z: V3, t: V3, extra: V3, e: f32) {
+    w3(mut b, mut o, x, t.x)
+    w3(mut b, mut o, y, t.y)
+    w3(mut b, mut o, z, t.z)
+    w3(mut b, mut o, extra, e)
+}
+fn solo(mut b: [f32], mut o: Out, mesh: u32) {
+    op(mut b, mut o, OP_INST, 16.0)
+    inst(mut b, mut o, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), 0.0)
+    draw(mut b, mut o, mesh, 1.0)
+}
+
+/// Column-major view-projection from an explicit camera frame.
+fn matrix(mut b: [f32], mut o: Out, c: Cam) {
+    let sx = 1.0f32 / c.tx
+    let sy = 1.0f32 / c.ty
+    let ex = -c.eye.dot(c.r)
+    let ey = -c.eye.dot(c.u)
+    let ez = -c.eye.dot(c.f)
+    let a = if c.ortho > 0.5 { 2.0f32 / (c.far - c.near) } else { (c.far + c.near) / (c.far - c.near) }
+    let d = if c.ortho > 0.5 { -(c.far + c.near) / (c.far - c.near) } else { -2.0f32 * c.far * c.near / (c.far - c.near) }
+    let p = if c.ortho > 0.5 { 0.0f32 } else { 1.0f32 }
+    w1(mut b, mut o, c.r.x * sx)
+    w1(mut b, mut o, c.u.x * sy)
+    w1(mut b, mut o, c.f.x * a)
+    w1(mut b, mut o, c.f.x * p)
+    w1(mut b, mut o, c.r.y * sx)
+    w1(mut b, mut o, c.u.y * sy)
+    w1(mut b, mut o, c.f.y * a)
+    w1(mut b, mut o, c.f.y * p)
+    w1(mut b, mut o, c.r.z * sx)
+    w1(mut b, mut o, c.u.z * sy)
+    w1(mut b, mut o, c.f.z * a)
+    w1(mut b, mut o, c.f.z * p)
+    w1(mut b, mut o, ex * sx)
+    w1(mut b, mut o, ey * sy)
+    w1(mut b, mut o, ez * a + d)
+    w1(mut b, mut o, ez * p + 1.0f32 - p)
+}
+fn view(mut b: [f32], mut o: Out, c: Cam) {
+    op(mut b, mut o, OP_VIEW, 32.0)
+    matrix(mut b, mut o, c)
+    w3(mut b, mut o, c.eye, 0.0)
+    w3(mut b, mut o, c.r.mul(c.tx), 0.0)
+    w3(mut b, mut o, c.u.mul(c.ty), 0.0)
+    w3(mut b, mut o, c.f, 0.0)
+}
+
+fn shadow_cam(center: V3, sun: V3, half: f32, res: f32) -> Cam {
+    let f = sun.mul(-1.0)
+    let r = f.cross(v3(0.0, 1.0, 0.0)).norm()
+    let u = r.cross(f).norm()
+    // Snap to texels so shadow edges hold still.
+    let step = 2.0f32 * half / res
+    let a = std.f32.floor(center.dot(r) / step) * step
+    let b = std.f32.floor(center.dot(u) / step) * step
+    let d = center.dot(f)
+    let c = r.mul(a).mad(u, b).mad(f, d)
+    Cam { eye: c.mad(f, -420.0), r: r, u: u, f: f, tx: half, ty: half, near: 1.0, far: 700.0, ortho: 1.0 }
+}
+
+// Tests a sphere against the four side planes of a camera.
+fn seen(c: Cam, p: V3, rad: f32) -> bool {
+    let d = p.sub(c.eye)
+    let z = d.dot(c.f)
+    if z < -rad { return false }
+    let x = absf(d.dot(c.r))
+    let y = absf(d.dot(c.u))
+    x < z * c.tx + rad * sqrtf(1.0f32 + c.tx * c.tx) && y < z * c.ty + rad * sqrtf(1.0f32 + c.ty * c.ty)
+}
+
+/// Gathers one kind of prop into an instance block and draws it.
+fn props(mut b: [f32], mut o: Out, w: [f32], kind: f32, mesh: u32, c: Cam, from: f32, to: f32, cull: bool) {
+    let head = o.n
+    op(mut b, mut o, OP_INST, 0.0)
+    let count = 0u64
+    let total = w[POFF].to_u64()
+    let rad = if kind < 3.0 { 6.5f32 } else if kind == 3.0 { 13.0f32 } else if kind >= 7.0 { 34.0f32 } else { 9.0f32 }
+    for i in 0..total {
+        let q = POFF + 1 + i * PS
+        if w[q + 5] != kind { continue }
+        let p = v3(w[q], w[q + 1], w[q + 2])
+        let dx = p.x - c.eye.x
+        let dz = p.z - c.eye.z
+        let d2 = dx * dx + dz * dz
+        if d2 < from * from || d2 >= to * to { continue }
+        if cull && !seen(c, v3(p.x, p.y + 4.0f32, p.z), rad) { continue }
+        let k = w[q + 4]
+        let f = heading(w[q + 3]).mul(k)
+        let l = leftof(w[q + 3]).mul(k)
+        let extra = if kind < 3.0 { kind } else { w[q + 6] }
+        inst(mut b, mut o, l, v3(0.0, k, 0.0), f, p, v3(d2 * 0.000001f32, w[q + 6], 0.0), extra)
+        count += 1
+    }
+    if count == 0 {
+        o.n = head
+        return
+    }
+    b[head + 1] = (count * 16).to_f32()
+    draw(mut b, mut o, mesh, count.to_f32())
+}
+fn solids(mut b: [f32], mut o: Out, w: [f32], c: Cam, to: f32, cull: bool) {
+    for k in 3..10u32 {
+        let reach = if k >= 7 { 6000.0f32 } else if k == 3 { maxf(to, 200.0) * 1.8f32 } else { to }
+        props(mut b, mut o, w, k.to_f32(), M_PROP + k - 3, c, 0.0, reach, cull)
+    }
+}
+fn trees(mut b: [f32], mut o: Out, w: [f32], c: Cam, near: f32, far: f32, cull: bool) {
+    for k in 0..3u32 {
+        let reach = if k == 2 { far * 0.45f32 } else { far }
+        if near > 0.0 { props(mut b, mut o, w, k.to_f32(), M_TREE + k * 2, c, 0.0, near, cull) }
+        props(mut b, mut o, w, k.to_f32(), M_TREE + k * 2 + 1, c, near, reach, cull)
+    }
+}
+
+const PAINT: [f32; 18] = [
+    0.46f32, 0.006f32, 0.012f32, 0.030f32, 0.075f32, 0.20f32, 0.62f32, 0.60f32, 0.56f32,
+    0.66f32, 0.30f32, 0.018f32, 0.030f32, 0.034f32, 0.040f32, 0.022f32, 0.135f32, 0.085f32]
+
+struct Pose { p: V3, l: V3, u: V3, f: V3 }
+fn pose(s: [f32], c: u64) -> Pose {
+    let up = v3(s[c + UP], s[c + UP + 1], s[c + UP + 2])
+    let f0 = heading(s[c + YAW])
+    let l0 = leftof(s[c + YAW])
+    let u = up.mad(l0, s[c + ROLL]).mad(f0, s[c + PITCH]).norm()
+    let l = u.cross(f0).norm()
+    Pose { p: v3(s[c], s[c + 1], s[c + 2]), l: l, u: u, f: l.cross(u).norm() }
+}
+fn cars(mut b: [f32], mut o: Out, s: [f32], c: Cam, reach: f32, skip: bool) {
+    let hood = skip && s[S_MODE] > 0.5 && s[S_CAM] == 2.0
+    for part in 0..2u32 {
+        let head = o.n
+        op(mut b, mut o, OP_INST, 0.0)
+        let n = 0u64
+        for i in 0..NCAR {
+            if hood && i == 0 { continue }
+            let k = cat(i)
+            let q = pose(s, k)
+            let d = q.p.sub(c.eye)
+            if d.dot(d) > reach * reach { continue }
+            let brake = clampf(s[k + BRK] * 1.2f32, 0.0, 1.0)
+            if part == 0 {
+                inst(mut b, mut o, q.l, q.u, q.f, q.p.mad(q.u, 0.004), v3(PAINT[i * 3], PAINT[i * 3 + 1], PAINT[i * 3 + 2]), brake)
+                n += 1
+                continue
+            }
+            // Wheels stay on the road while the body leans.
+            let up = v3(s[k + UP], s[k + UP + 1], s[k + UP + 2]).norm()
+            let l = up.cross(heading(s[k + YAW])).norm()
+            let f = l.cross(up)
+            for m in 0..4u64 {
+                let sg = if m % 2u64 == 0 { 1.0f32 } else { -1.0f32 }
+                let front = m < 2
+                let a = if front { s[k + STEER] } else { 0.0f32 }
+                let fw = f.mul(cosf(a)).mad(l, sinf(a))
+                let ax = l.mul(cosf(a)).mad(f, -sinf(a)).mul(sg)
+                let t = s[k + SPIN]
+                let y = up.mul(cosf(t)).mad(fw, sinf(t))
+                let at = q.p.mad(l, sg * (if front { 0.825f32 } else { 0.850f32 })).mad(up, 0.352).mad(f, if front { 1.36f32 } else { -1.34f32 })
+                inst(mut b, mut o, ax, y, ax.cross(y), at, v3(0.0, 0.0, 0.0), s[k + BRK] * smooth(15.0, 60.0, s[k + VF]))
+                n += 1
+            }
+        }
+        if n == 0 {
+            o.n = head
+            continue
+        }
+        b[head + 1] = (n * 16).to_f32()
+        draw(mut b, mut o, M_BODY + part, n.to_f32())
+    }
+}
+
+fn face_cam(eye: V3, k: u64) -> Cam {
+    let r = match k {
+        0 => v3(0.0, 0.0, -1.0),
+        1 => v3(0.0, 0.0, 1.0),
+        5 => v3(-1.0, 0.0, 0.0),
+        _ => v3(1.0, 0.0, 0.0),
+    }
+    let u = match k {
+        2 => v3(0.0, 0.0, 1.0),
+        3 => v3(0.0, 0.0, -1.0),
+        _ => v3(0.0, -1.0, 0.0),
+    }
+    let f = match k {
+        0 => v3(1.0, 0.0, 0.0),
+        1 => v3(-1.0, 0.0, 0.0),
+        2 => v3(0.0, 1.0, 0.0),
+        3 => v3(0.0, -1.0, 0.0),
+        4 => v3(0.0, 0.0, 1.0),
+        _ => v3(0.0, 0.0, -1.0),
+    }
+    Cam { eye: eye, r: r, u: u, f: f, tx: 1.0, ty: 1.0, near: 0.5, far: 9000.0, ortho: 0.0 }
+}
+
+pub const SUN_DIR: V3 = V3 { x: -0.5525f32, y: 0.2350f32, z: -0.7997f32 }
+
+fn shadows(mut b: [f32], mut o: Out, s: [f32], w: [f32], c: Cam, target: f32, res: f32, near: bool) {
+    pass(mut b, mut o, target, 2.0, res, res, -1.0)
+    view(mut b, mut o, c)
+    state(mut b, mut o, 0.0, 1.0, 1.0, 0.0)
+    let focus = Cam { eye: c.eye.mad(c.f, 420.0), ..c }
+    prog(mut b, mut o, P_LEAFDEPTH)
+    if near { trees(mut b, mut o, w, focus, 60.0, 61.0, false) }
+    else { trees(mut b, mut o, w, focus, 0.0, 230.0, false) }
+    prog(mut b, mut o, P_DEPTH)
+    solo(mut b, mut o, M_TRACKSIDE)
+    solids(mut b, mut o, w, focus, if near { 60.0f32 } else { 230.0f32 }, false)
+    if !near { solo(mut b, mut o, M_TERRAIN) }
+    cars(mut b, mut o, s, focus, 230.0, false)
+}
+
+fn world(mut b: [f32], mut o: Out, s: [f32], w: [f32], c: Cam, main: bool, quality: f32) {
+    state(mut b, mut o, 0.0, 1.0, 1.0, 1.0)
+    if main {
+        prog(mut b, mut o, P_CAR)
+        cars(mut b, mut o, s, c, 500.0, true)
+    }
+    prog(mut b, mut o, P_ROAD)
+    solo(mut b, mut o, M_ROAD)
+    state(mut b, mut o, 0.0, 1.0, 1.0, 0.0)
+    prog(mut b, mut o, P_OBJ)
+    solo(mut b, mut o, M_TRACKSIDE)
+    solids(mut b, mut o, w, c, if main { 900.0f32 } else { 160.0f32 }, true)
+    prog(mut b, mut o, P_LEAF)
+    trees(mut b, mut o, w, c, if main { 55.0f32 + 45.0f32 * quality } else { 0.0f32 }, if main { 1300.0f32 } else { 240.0f32 }, true)
+    if main && quality > 0.2 {
+        prog(mut b, mut o, P_GRASS)
+        op(mut b, mut o, OP_INST, 16.0)
+        inst(mut b, mut o, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), 0.0)
+        draw(mut b, mut o, M_BLADE, 52900.0)
+    }
+    state(mut b, mut o, 0.0, 1.0, 1.0, 1.0)
+    prog(mut b, mut o, P_LAND)
+    solo(mut b, mut o, M_TERRAIN)
+    solo(mut b, mut o, M_OUTER)
+    state(mut b, mut o, 0.0, 1.0, 1.0, 0.0)
+    prog(mut b, mut o, P_SEA)
+    solo(mut b, mut o, M_CARD)
+    state(mut b, mut o, 0.0, 2.0, 0.0, 0.0)
+    prog(mut b, mut o, P_SKY)
+    data(mut b, mut o, 1.0, 0.0, 0.0, 0.0)
+    full(mut b, mut o)
+}
+
+/// Writes one frame of GPU commands and returns its length.
+@export("g_frame")
+pub fn g_frame(mut s: [f32], w: [f32], width: f32, height: f32, quality: f32, mut b: [f32]) -> u32 {
+    let o = Out { n: 0 }
+    let eye = v3(s[S_EYE], s[S_EYE + 1], s[S_EYE + 2])
+    let f = v3(s[S_LOOK], s[S_LOOK + 1], s[S_LOOK + 2]).sub(eye).norm()
+    let me = pose(s, cat(0))
+    let lean = if s[S_MODE] > 0.5 { s[cat(0) + ROLL] * 0.35f32 } else { 0.0f32 }
+    let r0 = f.cross(v3(0.0, 1.0, 0.0)).norm()
+    let u0 = r0.cross(f)
+    let r = r0.mul(cosf(lean)).mad(u0, sinf(lean)).norm()
+    let u = r.cross(f).norm()
+    let aspect = width / height
+    let ty = std.f32.tan(s[S_FOV] * 0.5f32)
+    // Narrow screens keep enough of the road in view.
+    if aspect < 1.2 { ty *= mixf(1.0, 1.45, clampf((1.2f32 - aspect) / 0.7f32, 0.0, 1.0)) }
+    let cam = Cam { eye: eye, r: r, u: u, f: f, tx: ty * aspect, ty: ty, near: 0.28, far: 11000.0, ortho: 0.0 }
+    let sun = SUN_DIR.norm()
+    let res0 = if quality > 0.6 { 2048.0f32 } else { 1024.0f32 }
+    let res1 = if quality > 0.6 { 3072.0f32 } else { 2048.0f32 }
+    let flat = v3(f.x, 0.0, f.z).norm()
+    let c0 = shadow_cam(eye.mad(flat, 13.0), sun, 19.0, res0)
+    let c1 = shadow_cam(eye.mad(flat, 95.0), sun, 150.0, res1)
+
+    op(mut b, mut o, OP_FRAME, 160.0)
+    let start = o.n
+    w3(mut b, mut o, eye, s[S_TIME])
+    w3(mut b, mut o, sun, 1.0)
+    let green = s[S_COUNT] <= 0.0 && s[S_COUNT] > -1.8 && s[S_MODE] == 2.0
+    let lights = if s[S_MODE] == 1.0 { clampf(std.f32.floor((3.6f32 - s[S_COUNT]) / 0.6f32) + 1.0f32, 0.0, 5.0) } else if green { 5.0f32 } else { 0.0f32 }
+    w1(mut b, mut o, width)
+    w1(mut b, mut o, height)
+    w1(mut b, mut o, lights)
+    w1(mut b, mut o, if green { 1.0f32 } else { 0.0f32 })
+    let sz = sun.dot(f)
+    let sx = 0.5f32 + 0.5f32 * sun.dot(r) / maxf(0.001, sz) / cam.tx
+    let sy = 0.5f32 + 0.5f32 * sun.dot(u) / maxf(0.001, sz) / cam.ty
+    w1(mut b, mut o, sx)
+    w1(mut b, mut o, sy)
+    w1(mut b, mut o, tk(w, START, 9))
+    w1(mut b, mut o, 0.0)
+    matrix(mut b, mut o, c0)
+    matrix(mut b, mut o, c1)
+    let fresh = s[S_CUT] > 0.5 || s[S_WARM] < 1.0
+    let at = o.n
+    if fresh { matrix(mut b, mut o, cam) }
+    else { for i in 0..16u64 { w1(mut b, mut o, s[S_PREV + i]) } }
+    for i in 0..NCAR {
+        let k = cat(i)
+        w3(mut b, mut o, v3(s[k], s[k + 1], s[k + 2]), s[k + YAW])
+        w3(mut b, mut o, v3(0.0, 0.0, 0.0), 0.0)
+    }
+    // Remember this view for motion blur.
+    let keep = Out { n: S_PREV }
+    matrix(mut s, mut keep, cam)
+    for _i in 0..16u64 { w1(mut b, mut o, 0.0) }
+    w3(mut b, mut o, r.mul(cam.tx), 0.0)
+    w3(mut b, mut o, u.mul(cam.ty), cam.near)
+    w3(mut b, mut o, f, cam.far)
+    while o.n < start + 160 { w1(mut b, mut o, 0.0) }
+    if at == 0 { return 0 }
+
+    // Shadow maps are being written: keep them off the samplers.
+    shadows(mut b, mut o, s, w, c0, T_SH0, res0, true)
+    shadows(mut b, mut o, s, w, c1, T_SH1, res1, false)
+    tex(mut b, mut o, 2.0, X_SH0)
+    tex(mut b, mut o, 3.0, X_SH0 + 1.0f32)
+
+    // Refresh part of the live reflection cube, seen from the player's car.
+    tex(mut b, mut o, 4.0, X_DUMMY)
+    let all = s[S_WARM] < 1.0 || s[S_CUT] > 0.5
+    let faces = if all { 6u64 } else if quality > 0.6 { 2u64 } else { 1u64 }
+    for _k in 0..faces {
+        let face = s[S_FACE].to_u64() % 6u64
+        let fc = face_cam(me.p.add(v3(0.0, 0.95, 0.0)), face)
+        pass(mut b, mut o, T_ENV, 1.0, 256.0, 256.0, face.to_f32())
+        view(mut b, mut o, fc)
+        world(mut b, mut o, s, w, fc, false, 0.0)
+        s[S_FACE] = ((face + 1) % 6u64).to_f32()
+    }
+    op(mut b, mut o, OP_MIPS, 1.0)
+    w1(mut b, mut o, X_ENV)
+    tex(mut b, mut o, 4.0, X_ENV)
+    s[S_WARM] = 1.0
+
+    pass(mut b, mut o, T_MAIN, 1.0, width, height, -1.0)
+    view(mut b, mut o, cam)
+    world(mut b, mut o, s, w, cam, true, quality)
+    skids(mut b, mut o, s)
+    puffs(mut b, mut o, s)
+    op(mut b, mut o, OP_RESOLVE, 0.0)
+
+    // Post: occlusion and sun shafts, bloom, then grade to the screen.
+    state(mut b, mut o, 0.0, 0.0, 0.0, 0.0)
+    let hw = std.f32.floor(width * 0.5f32)
+    let hh = std.f32.floor(height * 0.5f32)
+    pass(mut b, mut o, T_AO, 0.0, hw, hh, -1.0)
+    prog(mut b, mut o, P_AO)
+    tex(mut b, mut o, 5.0, X_HDR)
+    tex(mut b, mut o, 6.0, X_DEPTH)
+    data(mut b, mut o, aspect, if sz > 0.05 { smooth(0.05, 0.4, sz) } else { 0.0f32 }, 0.0, 0.0)
+    full(mut b, mut o)
+    let bw = hw
+    let bh = hh
+    prog(mut b, mut o, P_DOWN)
+    for i in 0..6u64 {
+        pass(mut b, mut o, T_BLOOM + i.to_f32(), 0.0, bw, bh, -1.0)
+        tex(mut b, mut o, 5.0, if i == 0 { X_HDR } else { X_BLOOM + i.to_f32() - 1.0f32 })
+        data(mut b, mut o, 0.5f32 / bw, 0.5f32 / bh, if i == 0 { 1.0f32 } else { 0.0f32 }, 0.0)
+        full(mut b, mut o)
+        bw = maxf(1.0, std.f32.floor(bw * 0.5f32))
+        bh = maxf(1.0, std.f32.floor(bh * 0.5f32))
+    }
+    prog(mut b, mut o, P_UP)
+    state(mut b, mut o, 2.0, 0.0, 0.0, 0.0)
+    let i = 5u64
+    while i > 0 {
+        let tw = maxf(1.0, std.f32.floor(hw / power2(i - 1)))
+        let th = maxf(1.0, std.f32.floor(hh / power2(i - 1)))
+        pass(mut b, mut o, T_BLOOM + i.to_f32() - 1.0f32, 0.0, tw, th, -1.0)
+        tex(mut b, mut o, 5.0, X_BLOOM + i.to_f32())
+        data(mut b, mut o, 1.0f32 / tw, 1.0f32 / th, 0.0, 0.0)
+        full(mut b, mut o)
+        i -= 1
+    }
+    state(mut b, mut o, 0.0, 0.0, 0.0, 0.0)
+    pass(mut b, mut o, T_SCREEN, 0.0, width, height, -1.0)
+    prog(mut b, mut o, P_FINAL)
+    tex(mut b, mut o, 5.0, X_HDR)
+    tex(mut b, mut o, 6.0, X_DEPTH)
+    tex(mut b, mut o, 7.0, X_AO)
+    tex(mut b, mut o, 8.0, X_BLOOM)
+    data(mut b, mut o, if s[S_MODE] > 0.5 && !fresh { 0.75f32 } else { 0.0f32 }, s[S_FADE], 0.0, 0.0)
+    full(mut b, mut o)
+    if o.n > b.len() { 0u32 } else { o.n.to_u32() }
+}
+fn power2(k: u64) -> f32 {
+    let x = 1.0f32
+    for _i in 0..k { x *= 2.0f32 }
+    x
+}
+
+fn skids(mut b: [f32], mut o: Out, s: [f32]) {
+    let head = o.n
+    op(mut b, mut o, OP_INST, 0.0)
+    let n = 0u64
+    for i in 0..NSKID {
+        let q = SKIDS + i * 8
+        if s[q + 3] <= 0.0 { continue }
+        w3(mut b, mut o, v3(s[q], s[q + 1], s[q + 2]), s[q + 3])
+        w3(mut b, mut o, v3(s[q + 4], s[q + 5], s[q + 6]), 0.0)
+        for _k in 0..8u64 { w1(mut b, mut o, 0.0) }
+        n += 1
+    }
+    if n == 0 {
+        o.n = head
+        return
+    }
+    b[head + 1] = (n * 16).to_f32()
+    state(mut b, mut o, 1.0, 1.0, 0.0, 0.0)
+    prog(mut b, mut o, P_SKID)
+    draw(mut b, mut o, M_CARD, n.to_f32())
+}
+fn puffs(mut b: [f32], mut o: Out, s: [f32]) {
+    let head = o.n
+    op(mut b, mut o, OP_INST, 0.0)
+    let n = 0u64
+    let r = v3(s[S_LOOK], s[S_LOOK + 1], s[S_LOOK + 2]).sub(v3(s[S_EYE], s[S_EYE + 1], s[S_EYE + 2])).norm().cross(v3(0.0, 1.0, 0.0)).norm()
+    for i in 0..NPUFF {
+        let q = PUFFS + i * 10
+        if s[q + 6] <= 0.0 { continue }
+        let t = s[q + 6] / s[q + 7]
+        let spark = s[q + 9] == 1.0
+        w3(mut b, mut o, v3(s[q], s[q + 1], s[q + 2]), s[q + 8])
+        let fade = if spark { t } else { t * smooth(1.0, 0.86, t) * 0.62f32 }
+        w1(mut b, mut o, fade)
+        w1(mut b, mut o, if spark { 1.0f32 } else { 0.0f32 })
+        let v = v3(s[q + 3], s[q + 4], s[q + 5])
+        w1(mut b, mut o, if spark { v.dot(r) } else { i.to_f32() * 1.7f32 })
+        w1(mut b, mut o, if spark { v.y } else if s[q + 9] == 2.0 { 1.0f32 } else { 0.0f32 })
+        for _k in 0..8u64 { w1(mut b, mut o, 0.0) }
+        n += 1
+    }
+    if n == 0 {
+        o.n = head
+        return
+    }
+    b[head + 1] = (n * 16).to_f32()
+    state(mut b, mut o, 1.0, 1.0, 0.0, 0.0)
+    prog(mut b, mut o, P_PUFF)
+    draw(mut b, mut o, M_CARD, n.to_f32())
+}

@@ -1,0 +1,1 @@
+Package { name: "game", ffi: Ffi { symbols: ["g_*"] } }

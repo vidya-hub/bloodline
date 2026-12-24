@@ -1,0 +1,691 @@
+namespace game
+
+// Simulation state lives in one flat buffer owned by the host.
+pub const S_TIME: u64 = 0
+pub const S_MODE: u64 = 1       // 0 attract, 1 countdown, 2 race, 3 finished
+pub const S_COUNT: u64 = 2
+pub const S_RACE: u64 = 3
+pub const S_CAM: u64 = 4
+pub const S_SEED: u64 = 5
+pub const S_EYE: u64 = 6
+pub const S_LOOK: u64 = 9
+pub const S_FOV: u64 = 12
+pub const S_SHAKE: u64 = 13
+pub const S_PUFF: u64 = 14
+pub const S_SKID: u64 = 15
+pub const S_CUT: u64 = 16       // 1 when the camera jumped this frame
+pub const S_FACE: u64 = 17
+pub const S_ACC: u64 = 18
+pub const S_CYAW: u64 = 19
+pub const S_FADE: u64 = 20
+pub const S_WARM: u64 = 21
+pub const S_WRONG: u64 = 22
+pub const S_PREV: u64 = 24
+pub const CARS: u64 = 64
+pub const CS: u64 = 48
+pub const NCAR: u64 = 6
+pub const PUFFS: u64 = 352
+pub const NPUFF: u64 = 160
+pub const SKIDS: u64 = 1952
+pub const NSKID: u64 = 480
+pub const S_SIZE: u64 = 5800
+pub const LAPS: f32 = 3.0f32
+
+// Car fields.
+pub const X: u64 = 0
+pub const YAW: u64 = 3
+pub const VF: u64 = 4
+pub const VL: u64 = 5
+pub const W: u64 = 6
+pub const STEER: u64 = 7
+pub const THR: u64 = 8
+pub const BRK: u64 = 9
+pub const HAND: u64 = 10
+pub const RPM: u64 = 11
+pub const GEAR: u64 = 12
+pub const SPIN: u64 = 13
+pub const IDX: u64 = 14
+pub const LAT: u64 = 15
+pub const PROG: u64 = 17
+pub const LAPT: u64 = 18
+pub const BEST: u64 = 19
+pub const LAST: u64 = 20
+pub const ROLL: u64 = 21
+pub const PITCH: u64 = 22
+pub const SLIP: u64 = 23
+pub const DIRT: u64 = 24
+pub const HIT: u64 = 25
+pub const SKILL: u64 = 26
+pub const LANE: u64 = 27
+pub const UP: u64 = 28
+pub const DONE: u64 = 31
+pub const SHIFT: u64 = 35
+pub const SPOS: u64 = 36
+pub const MARK: u64 = 38
+pub const MARKON: u64 = 44
+
+pub fn cat(i: u64) -> u64 { CARS + i * CS }
+pub fn heading(yaw: f32) -> V3 { v3(sinf(yaw), 0.0, cosf(yaw)) }
+pub fn leftof(yaw: f32) -> V3 { v3(cosf(yaw), 0.0, -sinf(yaw)) }
+
+@export("g_state_size")
+pub fn g_state_size() -> u32 { S_SIZE.to_u32() }
+
+fn grid(mut s: [f32], w: [f32]) {
+    let lap = tk(w, 0, 13)
+    for i in 0..NCAR {
+        let c = cat(i)
+        for k in 0..CS { s[c + k] = 0.0 }
+        // The player starts last and has to fight forward.
+        let slot = if i == 0 { NCAR - 1 } else { i - 1 }
+        let back = 3.0f32 + 8.0f32 * slot.to_f32() + 2.7f32
+        let at = tk(w, START, 9) - back
+        let f = at / lap * TN.to_f32()
+        let idx = f.to_u64()
+        let u = f - idx.to_f32()
+        let lat = if slot % 2u64 == 0 { -2.6f32 } else { 2.6f32 }
+        let p = tpos(w, idx).mix(tpos(w, idx + 1), u).mad(tright(w, idx), lat)
+        let t = ttan(w, idx)
+        s[c] = p.x
+        s[c + 1] = p.y
+        s[c + 2] = p.z
+        s[c + YAW] = std.f32.atan2(t.x, t.z)
+        s[c + IDX] = idx.to_f32()
+        s[c + LAT] = lat
+        s[c + PROG] = -back
+        s[c + SPOS] = at
+        s[c + GEAR] = 1.0
+        s[c + RPM] = 0.16
+        s[c + UP + 1] = 1.0
+        s[c + SKILL] = 0.965f32 - 0.022f32 * slot.to_f32()
+        s[c + LANE] = lat * 0.55f32
+    }
+    s[S_RACE] = 0.0
+    s[S_CYAW] = s[cat(0) + YAW]
+    for i in 0..NPUFF { s[PUFFS + i * 10 + 6] = 0.0 }
+    for i in 0..NSKID { s[SKIDS + i * 8 + 3] = 0.0 }
+}
+
+fn rand(mut s: [f32]) -> f32 {
+    let h = hash(s[S_SEED].to_u32())
+    s[S_SEED] = (h & 1048575u32).to_f32()
+    unit_of(h)
+}
+
+/// kind 0 tyre smoke, 1 spark, 2 dust
+fn puff(mut s: [f32], p: V3, v: V3, life: f32, size: f32, kind: f32) {
+    let i = s[S_PUFF].to_u64() % NPUFF
+    let o = PUFFS + i * 10
+    s[o] = p.x
+    s[o + 1] = p.y
+    s[o + 2] = p.z
+    s[o + 3] = v.x
+    s[o + 4] = v.y
+    s[o + 5] = v.z
+    s[o + 6] = life
+    s[o + 7] = life
+    s[o + 8] = size
+    s[o + 9] = kind
+    s[S_PUFF] = ((i + 1) % NPUFF).to_f32()
+}
+
+/// Projects a car onto the circuit; updates index, lateral offset and height.
+fn settle(mut s: [f32], w: [f32], c: u64, dt: f32) {
+    let p = v3(s[c], 0.0, s[c + 2])
+    let from = s[c + IDX].to_u64() + TN - 5
+    let best = 0u64
+    let dist = 1000000000.0f32
+    for k in 0..11u64 {
+        let i = (from + k) % TN
+        let dx = tk(w, i, 0) - p.x
+        let dz = tk(w, i, 2) - p.z
+        let d = dx * dx + dz * dz
+        if d < dist {
+            dist = d
+            best = i
+        }
+    }
+    let t = ttan(w, best)
+    let flat = maxf(0.001, t.x * t.x + t.z * t.z)
+    let along = ((p.x - tk(w, best, 0)) * t.x + (p.z - tk(w, best, 2)) * t.z) / flat
+    let i0 = if along < 0.0 { (best + TN - 1) % TN } else { best }
+    let ds = tk(w, 0, 13) / TN.to_f32()
+    let u = clampf(if along < 0.0 { 1.0f32 + along / ds } else { along / ds }, 0.0, 1.0)
+    let a = tpos(w, i0).mix(tpos(w, i0 + 1), u)
+    let r = tright(w, i0).mix(tright(w, i0 + 1), u).norm()
+    let tt = ttan(w, i0).mix(ttan(w, i0 + 1), u).norm()
+    let lat = ((p.x - a.x) * r.x + (p.z - a.z) * r.z) / maxf(0.01, r.x * r.x + r.z * r.z)
+    let up = r.cross(tt).norm()
+    let y = a.y + r.y * lat
+    s[c + IDX] = best.to_f32()
+    s[c + LAT] = lat
+    s[c + 1] = mixf(s[c + 1], y, ease(38.0, dt))
+    let k = ease(16.0, dt)
+    s[c + UP] = mixf(s[c + UP], up.x, k)
+    s[c + UP + 1] = mixf(s[c + UP + 1], up.y, k)
+    s[c + UP + 2] = mixf(s[c + UP + 2], up.z, k)
+    // Lap progress from wrapped track distance.
+    let lap = tk(w, 0, 13)
+    let here = i0.to_f32() * ds + u * ds
+    let d = here - s[c + SPOS]
+    if d > lap * 0.5f32 { d -= lap }
+    if d < -lap * 0.5f32 { d += lap }
+    s[c + SPOS] = here
+    s[c + PROG] += d
+
+    // Guardrails.
+    let limit = RAIL - 1.08f32
+    if absf(lat) > limit {
+        let sg = signf(lat)
+        let over = absf(lat) - limit
+        s[c] -= r.x * sg * over
+        s[c + 2] -= r.z * sg * over
+        let yaw = s[c + YAW]
+        let f = heading(yaw)
+        let l = leftof(yaw)
+        let v = f.mul(s[c + VF]).mad(l, s[c + VL])
+        let into = (v.x * r.x + v.z * r.z) * sg
+        if into > 0.0 {
+            let nv = v.mad(r, -into * 1.28f32 * sg)
+            let scrub = 1.0f32 - clampf(into * 0.014f32, 0.0, 0.35) - 0.10f32 * dt
+            nv = nv.mul(scrub)
+            s[c + VF] = nv.dot(f)
+            s[c + VL] = nv.dot(l)
+            // Nudge the nose back along the road.
+            let side = f.dot(r) * sg
+            if side > 0.0 { s[c + W] += side * sg * (1.4f32 + into * 0.10f32) }
+            if into > 1.0 { s[c + HIT] = maxf(s[c + HIT], clampf(into * 0.075f32, 0.05, 1.0)) }
+            let n = if into > 5.0 { 5u64 } else if into > 0.7 { 1u64 } else { 0u64 }
+            for _q in 0..n {
+                let at = v3(s[c], s[c + 1] + 0.55f32, s[c + 2]).mad(r, sg * 1.0f32).mad(f, rand(mut s) * 2.4f32 - 0.4f32)
+                let jet = nv.mul(0.55).add(v3(rand(mut s) * 6.0f32 - 3.0f32, 1.0f32 + rand(mut s) * 5.0f32, rand(mut s) * 6.0f32 - 3.0f32))
+                puff(mut s, at, jet, 0.25f32 + rand(mut s) * 0.4f32, 0.035, 1.0)
+            }
+        }
+    }
+}
+
+fn drive(mut s: [f32], w: [f32], i: u64, thr: f32, brk: f32, steer: f32, hand: f32, dt: f32) {
+    let c = cat(i)
+    let vf = s[c + VF]
+    let vl = s[c + VL]
+    let speed = absf(vf)
+    let dirt = smooth(7.2, 8.4, absf(s[c + LAT]))
+    s[c + DIRT] = dirt
+    s[c + THR] = mixf(s[c + THR], thr, ease(12.0, dt))
+    s[c + BRK] = mixf(s[c + BRK], brk, ease(18.0, dt))
+    s[c + HAND] = hand
+    let lock = mixf(0.56, 0.062, smooth(0.0, 74.0, speed))
+    // Opposite lock is allowed to go further, so slides can be held.
+    let slide = if speed > 6.0 { std.f32.atan2(vl, speed) } else { 0.0f32 }
+    let want = clampf(-steer * lock + slide * 0.52f32, -0.6, 0.6)
+    s[c + STEER] = mixf(s[c + STEER], want, ease(if absf(steer) > 0.05 { 7.5f32 } else { 11.0f32 }, dt))
+
+    let grip = (21.5f32 + 0.0021f32 * speed * speed) * (1.0f32 - 0.52f32 * dirt)
+    let rear = grip * (1.0f32 - 0.58f32 * hand) * (1.0f32 - 0.16f32 * s[c + THR] * smooth(26.0, 6.0, speed))
+    // Drive and braking.
+    let power = 12.6f32 * s[c + THR] * maxf(0.0, 1.0f32 - speed / 93.0f32) * (1.0f32 - 0.42f32 * dirt)
+    if s[c + SHIFT] > 0.0 {
+        s[c + SHIFT] -= dt
+        power *= 0.25f32
+    }
+    let ax = power
+    if brk > 0.02 {
+        if vf > 0.6 { ax -= (19.5f32 + 0.0014f32 * speed * speed) * s[c + BRK] * (1.0f32 - 0.45f32 * dirt) }
+        else { ax -= 7.0f32 * brk * maxf(0.0, 1.0f32 + vf / 12.0f32) }
+    }
+    ax -= signf(vf) * (0.00042f32 * speed * speed + minf(speed, 1.0) * (0.35f32 + 3.4f32 * dirt + 6.5f32 * hand))
+    // Yaw follows the front wheels until they run out of grip.
+    let turn = vf * std.f32.tan(s[c + STEER]) / 2.7f32
+    let most = grip * 1.06f32 / maxf(speed, 4.0)
+    let target = clampf(turn, -most, most) + slide * 1.15f32 * smooth(6.0, 20.0, speed)
+    if hand > 0.5 { target += s[c + STEER] * 2.3f32 * smooth(5.0, 18.0, speed) }
+    s[c + W] = mixf(s[c + W], target, ease(if hand > 0.5 { 4.5f32 } else { 9.0f32 }, dt))
+    let yr = s[c + W]
+    // Tyres pull sideways velocity back in line, up to the grip limit.
+    let pull = clampf(-vl * 11.0f32 + vf * yr * 0.93f32, -rear, rear)
+    s[c + VF] = vf + (ax + vl * yr) * dt
+    s[c + VL] = vl + (pull - vf * yr) * dt
+    if speed < 3.0 { s[c + VL] *= 1.0f32 - ease(12.0, dt) }
+    s[c + YAW] = wrap_angle(s[c + YAW] + yr * dt)
+    let launch = smooth(9.0, 1.0, speed) * s[c + THR]
+    let slip = clampf(smooth(1.6, 6.5, absf(s[c + VL])) + hand * smooth(5.0, 14.0, speed) * 0.8f32 + launch * 0.75f32 + s[c + BRK] * smooth(12.0, 30.0, speed) * 0.22f32, 0.0, 1.0)
+    s[c + SLIP] = mixf(s[c + SLIP], slip, ease(14.0, dt))
+    let f = heading(s[c + YAW])
+    let l = leftof(s[c + YAW])
+    s[c] += (f.x * s[c + VF] + l.x * s[c + VL]) * dt
+    s[c + 2] += (f.z * s[c + VF] + l.z * s[c + VL]) * dt
+    settle(mut s, w, c, dt)
+
+    // Body motion for the eye.
+    s[c + ROLL] = mixf(s[c + ROLL], clampf(vf * yr * 0.0019f32, -0.05, 0.05), ease(7.0, dt))
+    s[c + PITCH] = mixf(s[c + PITCH], clampf(-ax * 0.0018f32, -0.022, 0.036), ease(8.0, dt))
+    s[c + SPIN] += (s[c + VF] + launch * 26.0f32) / 0.352f32 * dt * (1.0f32 - hand * 0.96f32)
+    if s[c + SPIN] > 628.31853 { s[c + SPIN] -= 628.31853f32 }
+    s[c + HIT] *= 1.0f32 - ease(5.0, dt)
+
+    // Seven gears; rpm is normalised.
+    let g = s[c + GEAR]
+    let top = gear_top(g)
+    let low = if g > 1.0 { gear_top(g - 1.0f32) } else { 0.0f32 }
+    let rpm = clampf(speed / top, 0.0, 1.05) + launch * 0.45f32
+    if s[S_MODE] == 1.0 && i == 0 { rpm = 0.14f32 + thr * 0.72f32 }
+    s[c + RPM] = mixf(s[c + RPM], clampf(maxf(rpm, 0.14), 0.0, 1.02), ease(13.0, dt))
+    if s[c + SHIFT] <= 0.0 {
+        if speed > top * 0.985f32 && g < 7.0 {
+            s[c + GEAR] = g + 1.0f32
+            s[c + SHIFT] = 0.11
+        } else if g > 1.0 && speed < low * 0.80f32 {
+            s[c + GEAR] = g - 1.0f32
+            s[c + SHIFT] = 0.07
+        }
+    }
+}
+fn gear_top(g: f32) -> f32 { 8.0f32 + g * 11.6f32 + g * g * 0.12f32 }
+
+fn think(mut s: [f32], w: [f32], i: u64, dt: f32) {
+    let c = cat(i)
+    let idx = s[c + IDX].to_u64()
+    let vf = s[c + VF]
+    let ahead = idx + 3 + (maxf(vf, 0.0) * 0.20f32).to_u64()
+    let me = v3(s[c], 0.0, s[c + 2])
+    let dodge = 0.0f32
+    let crowd = 1.0f32
+    for j in 0..NCAR {
+        if j == i { continue }
+        let o = cat(j)
+        let gap = s[o + PROG] - s[c + PROG]
+        let dl = s[o + LAT] - s[c + LAT]
+        if gap > 0.0 && gap < 9.0f32 + vf * 0.32f32 && absf(dl) < 2.7 {
+            dodge -= signf(if absf(dl) < 0.1 { s[c + LAT] - 0.01f32 } else { dl }) * 3.1f32
+            if gap < 6.5 && vf > s[o + VF] { crowd = 0.90 }
+        }
+    }
+    s[c + LANE] = mixf(s[c + LANE], clampf(dodge, -4.2, 4.2) + (i.to_f32() - 3.0f32) * 0.30f32, ease(1.5, dt))
+    let line = clampf(tk(w, ahead, 12) + s[c + LANE], -5.3, 5.3)
+    let aim = tpos(w, ahead).mad(tright(w, ahead), line)
+    let want = std.f32.atan2(aim.x - me.x, aim.z - me.z)
+    let turn = wrap_angle(want - s[c + YAW])
+    // Gentle pace balancing keeps the field together.
+    let lead = s[c + PROG] - s[cat(0) + PROG]
+    let pace = s[c + SKILL] * clampf(1.0f32 - lead * 0.00042f32, 0.90, 1.05) * crowd
+    let goal = tk(w, idx + 2 + (maxf(vf, 0.0) * 0.10f32).to_u64(), 11) * pace
+    let thr = clampf((goal - vf) * 0.45f32 + 0.25f32, 0.0, 1.0)
+    let brk = clampf((vf - goal - 0.8f32) * 0.26f32, 0.0, 1.0)
+    drive(mut s, w, i, thr, brk, clampf(-turn * 5.5f32, -1.0, 1.0), 0.0, dt)
+}
+
+fn bump_cars(mut s: [f32]) {
+    for i in 0..NCAR {
+        for j in (i + 1)..NCAR {
+            let a = cat(i)
+            let b = cat(j)
+            let dx = s[b] - s[a]
+            let dz = s[b + 2] - s[a + 2]
+            if dx * dx + dz * dz > 25.0 { continue }
+            let fa = heading(s[a + YAW])
+            let fb = heading(s[b + YAW])
+            for p in 0..2u64 {
+                for q in 0..2u64 {
+                    let ka = if p == 0 { 1.18f32 } else { -1.18f32 }
+                    let kb = if q == 0 { 1.18f32 } else { -1.18f32 }
+                    let nx = s[b] + fb.x * kb - s[a] - fa.x * ka
+                    let nz = s[b + 2] + fb.z * kb - s[a + 2] - fa.z * ka
+                    let d = sqrtf(nx * nx + nz * nz)
+                    if d >= 2.02 || d < 0.001 { continue }
+                    let ux = nx / d
+                    let uz = nz / d
+                    let push = (2.02f32 - d) * 0.5f32
+                    s[a] -= ux * push
+                    s[a + 2] -= uz * push
+                    s[b] += ux * push
+                    s[b + 2] += uz * push
+                    let la = leftof(s[a + YAW])
+                    let lb = leftof(s[b + YAW])
+                    let vax = fa.x * s[a + VF] + la.x * s[a + VL]
+                    let vaz = fa.z * s[a + VF] + la.z * s[a + VL]
+                    let vbx = fb.x * s[b + VF] + lb.x * s[b + VL]
+                    let vbz = fb.z * s[b + VF] + lb.z * s[b + VL]
+                    let closing = (vax - vbx) * ux + (vaz - vbz) * uz
+                    if closing <= 0.0 { continue }
+                    let h = closing * 0.62f32
+                    s[a + VF] -= h * (ux * fa.x + uz * fa.z)
+                    s[a + VL] -= h * (ux * la.x + uz * la.z)
+                    s[b + VF] += h * (ux * fb.x + uz * fb.z)
+                    s[b + VL] += h * (ux * lb.x + uz * lb.z)
+                    let bang = clampf(closing * 0.09f32, 0.0, 1.0)
+                    s[a + HIT] = maxf(s[a + HIT], bang)
+                    s[b + HIT] = maxf(s[b + HIT], bang)
+                    if closing > 2.5 {
+                        let mid = v3(s[a] + fa.x * ka + ux, s[a + 1] + 0.5f32, s[a + 2] + fa.z * ka + uz)
+                        for _k in 0..4u64 {
+                            let jet = v3(vax * 0.7f32 + rand(mut s) * 7.0f32 - 3.5f32, 1.0f32 + rand(mut s) * 4.0f32, vaz * 0.7f32 + rand(mut s) * 7.0f32 - 3.5f32)
+                            puff(mut s, mid, jet, 0.25f32 + rand(mut s) * 0.35f32, 0.03, 1.0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn effects(mut s: [f32], dt: f32) {
+    for i in 0..NCAR {
+        let c = cat(i)
+        let slip = s[c + SLIP]
+        let speed = absf(s[c + VF])
+        let f = heading(s[c + YAW])
+        let l = leftof(s[c + YAW])
+        let v = f.mul(s[c + VF]).mad(l, s[c + VL])
+        let dirt = s[c + DIRT]
+        let on = slip > 0.42 && dirt < 0.6 && s[S_MODE] != 1.0
+        for k in 0..2u64 {
+            let sg = if k == 0 { 1.0f32 } else { -1.0f32 }
+            let p = v3(s[c], s[c + 1], s[c + 2]).mad(f, -1.34).mad(l, sg * 0.84f32)
+            if on && rand(mut s) < dt * 34.0f32 * slip {
+                let drift = v.mul(0.22).add(v3(rand(mut s) * 1.6f32 - 0.8f32, 0.5f32 + rand(mut s) * 0.8f32, rand(mut s) * 1.6f32 - 0.8f32))
+                puff(mut s, v3(p.x, p.y + 0.18f32, p.z), drift, 0.9f32 + rand(mut s) * 0.9f32, 0.40, 0.0)
+            }
+            if dirt > 0.35 && speed > 7.0 && rand(mut s) < dt * 30.0f32 * dirt {
+                let drift = v.mul(0.30).add(v3(rand(mut s) * 2.0f32 - 1.0f32, 0.9f32 + rand(mut s) * 1.1f32, rand(mut s) * 2.0f32 - 1.0f32))
+                puff(mut s, v3(p.x, p.y + 0.15f32, p.z), drift, 0.8f32 + rand(mut s) * 0.8f32, 0.42, 2.0)
+            }
+            let m = c + MARK + k * 3
+            let gx = p.x - s[m]
+            let gz = p.z - s[m + 2]
+            let far = gx * gx + gz * gz
+            if on && s[c + MARKON] > 0.5 {
+                if far > 0.30 && far < 16.0 {
+                    let q = s[S_SKID].to_u64() % NSKID
+                    let o = SKIDS + q * 8
+                    s[o] = s[m]
+                    s[o + 1] = s[m + 1]
+                    s[o + 2] = s[m + 2]
+                    s[o + 3] = clampf(slip * 1.1f32, 0.0, 1.0)
+                    s[o + 4] = p.x
+                    s[o + 5] = p.y
+                    s[o + 6] = p.z
+                    s[S_SKID] = ((q + 1) % NSKID).to_f32()
+                }
+            }
+            if !on || far > 0.30 || s[c + MARKON] < 0.5 {
+                s[m] = p.x
+                s[m + 1] = p.y
+                s[m + 2] = p.z
+            }
+        }
+        s[c + MARKON] = if on { 1.0f32 } else { 0.0f32 }
+    }
+    for i in 0..NPUFF {
+        let o = PUFFS + i * 10
+        if s[o + 6] <= 0.0 { continue }
+        s[o + 6] -= dt
+        let spark = s[o + 9] == 1.0
+        let drag = 1.0f32 - ease(if spark { 0.9f32 } else { 1.9f32 }, dt)
+        s[o + 3] *= drag
+        s[o + 5] *= drag
+        s[o + 4] = if spark { s[o + 4] - 9.8f32 * dt } else { s[o + 4] * drag }
+        s[o] += s[o + 3] * dt
+        s[o + 1] += s[o + 4] * dt
+        s[o + 2] += s[o + 5] * dt
+        if !spark { s[o + 8] += dt * 1.5f32 }
+    }
+}
+
+fn camera(mut s: [f32], w: [f32], dt: f32) {
+    let c = cat(0)
+    let p = v3(s[c], s[c + 1], s[c + 2])
+    let yaw = s[c + YAW]
+    let speed = absf(s[c + VF])
+    let mode = s[S_MODE]
+    let eye = v3(0.0, 0.0, 0.0)
+    let look = p
+    let fov = 0.80f32
+    s[S_CUT] = 0.0
+    if mode == 0.0 {
+        // Attract: slow moves around the parked car.
+        let t = s[S_TIME]
+        let shot = (t / 9.0f32).to_u64() % 4u64
+        let u = t / 9.0f32 - std.f32.floor(t / 9.0f32)
+        if t - 9.0f32 * std.f32.floor(t / 9.0f32) < dt * 1.5f32 { s[S_CUT] = 1.0 }
+        let a = match shot {
+            0 => yaw + 2.62f32 + u * 0.55f32,
+            1 => yaw + 0.42f32 - u * 0.50f32,
+            2 => yaw - 1.95f32 + u * 0.45f32,
+            _ => yaw + 3.70f32 - u * 0.42f32,
+        }
+        let r = match shot {
+            0 => 5.6f32,
+            1 => 5.1f32,
+            2 => 4.6f32,
+            _ => 7.4f32,
+        }
+        let h = match shot {
+            0 => 1.15f32,
+            1 => 0.62f32,
+            2 => 1.55f32,
+            _ => 2.1f32,
+        }
+        eye = p.mad(heading(a), r).add(v3(0.0, h, 0.0))
+        look = p.add(v3(0.0, 0.56, 0.0))
+        fov = 0.62
+    } else {
+        let drift = if speed > 8.0 { std.f32.atan2(s[c + VL], speed) } else { 0.0f32 }
+        let want = yaw + drift * 0.45f32
+        s[S_CYAW] = wrap_angle(s[S_CYAW] + wrap_angle(want - s[S_CYAW]) * ease(8.5, dt))
+        let f = heading(s[S_CYAW])
+        let up = v3(s[c + UP], s[c + UP + 1], s[c + UP + 2])
+        let k = smooth(0.0, 82.0, speed)
+        let view = s[S_CAM].to_u64() % 4u64
+        let tilt = ttan(w, s[c + IDX].to_u64()).y
+        if view == 2 {
+            let hf = heading(yaw)
+            eye = p.mad(hf, 0.42).mad(up, 1.12)
+            look = eye.mad(hf, 10.0).add(v3(0.0, tilt * 10.0f32 - 0.5f32, 0.0))
+            fov = 0.98f32 + 0.20f32 * k
+        } else {
+            let back = if view == 0 { 5.35f32 } else if view == 1 { 4.25f32 } else { 8.2f32 }
+            let high = if view == 0 { 1.72f32 } else if view == 1 { 1.12f32 } else { 3.0f32 }
+            back += 0.75f32 * k - 0.35f32 * s[c + BRK]
+            eye = p.mad(f, -back).add(v3(0.0, high - tilt * back * 0.82f32, 0.0))
+            look = p.mad(f, 6.0).add(v3(0.0, 0.92f32 + tilt * 6.0f32, 0.0))
+            fov = 0.86f32 + 0.32f32 * k
+        }
+        if mode == 1.0 && s[S_COUNT] > 3.2 {
+            // Swing in behind the car.
+            let q = smooth(4.4, 3.2, s[S_COUNT])
+            let start = p.mad(heading(yaw + 2.0f32), 6.2).add(v3(0.0, 0.9, 0.0))
+            eye = start.mix(eye, q)
+            look = p.add(v3(0.0, 0.6, 0.0)).mix(look, q)
+        }
+        let rough = s[c + HIT] * 0.10f32 + s[c + DIRT] * 0.022f32 * smooth(5.0, 40.0, speed) + k * k * 0.0045f32
+        let t = s[S_TIME]
+        eye = eye.add(v3((noise(t * 21.0f32, 1.0, 3u32) - 0.5f32) * rough * 2.0f32, (noise(t * 24.0f32, 7.0, 4u32) - 0.5f32) * rough * 2.0f32, 0.0))
+    }
+    let floor_y = p.y + 0.35f32
+    if eye.y < floor_y { eye.y = floor_y }
+    s[S_EYE] = eye.x
+    s[S_EYE + 1] = eye.y
+    s[S_EYE + 2] = eye.z
+    s[S_LOOK] = look.x
+    s[S_LOOK + 1] = look.y
+    s[S_LOOK + 2] = look.z
+    s[S_FOV] = if s[S_CUT] > 0.5 || mode == 0.0 { fov } else { mixf(s[S_FOV], fov, ease(5.0, dt)) }
+}
+
+@export("g_init")
+pub fn g_init(mut s: [f32], w: [f32]) {
+    for i in 0..s.len() { s[i] = 0.0 }
+    s[S_SEED] = 4242.0
+    s[S_FADE] = 1.0
+    grid(mut s, w)
+}
+
+/// Input: throttle, brake, steer (+ right), handbrake, start, camera, restart.
+@export("g_step")
+pub fn g_step(mut s: [f32], w: [f32], input: [f32], frame: f32) {
+    let dt = clampf(frame, 0.0, 0.1)
+    s[S_TIME] += dt
+    s[S_FADE] = maxf(0.0, s[S_FADE] - dt * 1.6f32)
+    if input[4] > 0.5 && (s[S_MODE] == 0.0 || s[S_MODE] == 3.0) || input[6] > 0.5 {
+        grid(mut s, w)
+        s[S_MODE] = 1.0
+        s[S_COUNT] = 4.4
+        s[S_FADE] = 0.6
+    }
+    if input[5] > 0.5 { s[S_CAM] = ((s[S_CAM].to_u64() + 1) % 4u64).to_f32() }
+    if s[S_MODE] == 1.0 {
+        s[S_COUNT] -= dt
+        if s[S_COUNT] <= 0.0 { s[S_MODE] = 2.0 }
+    } else if s[S_COUNT] > -2.0 { s[S_COUNT] -= dt }
+    let racing = s[S_MODE] >= 2.0
+    s[S_ACC] = minf(s[S_ACC] + dt, 0.1)
+    let h = 0.008333333f32
+    while s[S_ACC] >= h {
+        s[S_ACC] -= h
+        if racing {
+            let over = s[S_MODE] == 3.0
+            if over { think(mut s, w, 0, h) } else { drive(mut s, w, 0, input[0], input[1], input[2], input[3], h) }
+            for i in 1..NCAR { think(mut s, w, i, h) }
+            bump_cars(mut s)
+            effects(mut s, h)
+        } else {
+            let c = cat(0)
+            let rpm = if s[S_MODE] == 1.0 { 0.14f32 + input[0] * 0.70f32 } else { 0.14f32 }
+            s[c + RPM] = mixf(s[c + RPM], rpm, ease(7.0, h))
+            s[c + THR] = input[0]
+        }
+    }
+    if racing {
+        if s[S_MODE] == 2.0 { s[S_RACE] += dt }
+        let lap = tk(w, 0, 13)
+        for i in 0..NCAR {
+            let c = cat(i)
+            let before = s[c + 16]
+            let now = std.f32.floor(s[c + PROG] / lap) + 1.0f32
+            s[c + LAPT] += dt
+            if now > before {
+                s[c + 16] = now
+                if before >= 1.0 {
+                    s[c + LAST] = s[c + LAPT]
+                    if s[c + BEST] == 0.0 || s[c + LAPT] < s[c + BEST] { s[c + BEST] = s[c + LAPT] }
+                }
+                s[c + LAPT] = 0.0
+                if now > LAPS && s[c + DONE] == 0.0 {
+                    s[c + DONE] = s[S_RACE]
+                    if i == 0 {
+                        s[S_MODE] = 3.0
+                        s[c + SKILL] = 0.72
+                    }
+                }
+            }
+        }
+        let c = cat(0)
+        let t = ttan(w, s[c + IDX].to_u64())
+        let f = heading(s[c + YAW])
+        let wrong = f.dot(t) < -0.35 && absf(s[c + VF]) > 2.0
+        s[S_WRONG] = if wrong { minf(s[S_WRONG] + dt, 2.0) } else { 0.0f32 }
+    }
+    camera(mut s, w, dt)
+}
+
+fn place(s: [f32], who: u64) -> f32 {
+    let n = 1.0f32
+    let me = cat(who)
+    for i in 0..NCAR {
+        if i == who { continue }
+        let o = cat(i)
+        let ahead = if s[me + DONE] > 0.0 { s[o + DONE] > 0.0 && s[o + DONE] < s[me + DONE] }
+            else { s[o + DONE] > 0.0 || s[o + PROG] > s[me + PROG] }
+        if ahead { n += 1.0f32 }
+    }
+    n
+}
+
+/// Readout for the page: see web/main.js for the slots.
+@export("g_hud")
+pub fn g_hud(s: [f32], mut o: [f32]) {
+    let c = cat(0)
+    o[0] = s[S_MODE]
+    o[1] = absf(s[c + VF]) * 3.6f32
+    o[2] = if s[c + VF] < -0.8 { -1.0f32 } else { s[c + GEAR] }
+    o[3] = s[c + RPM]
+    o[4] = place(s, 0)
+    o[5] = clampf(s[c + 16], 1.0, LAPS)
+    o[6] = s[S_RACE]
+    o[7] = s[c + LAPT]
+    o[8] = s[c + BEST]
+    o[9] = s[c + LAST]
+    o[10] = s[S_COUNT]
+    o[11] = if s[S_WRONG] > 0.8 { 1.0f32 } else { 0.0f32 }
+    o[12] = s[c + DONE]
+    o[13] = LAPS
+    o[14] = s[c + SLIP]
+    o[15] = s[c + THR]
+    o[16] = s[c + DIRT]
+    o[17] = s[c + HIT]
+    // Loudest rival for the mixer.
+    let vol = 0.0f32
+    let rpm = 0.2f32
+    let eye = v3(s[S_EYE], s[S_EYE + 1], s[S_EYE + 2])
+    for i in 1..NCAR {
+        let q = cat(i)
+        let d = v3(s[q], s[q + 1], s[q + 2]).sub(eye).len()
+        let k = 1.0f32 / (1.0f32 + d * d * 0.012f32)
+        if k > vol {
+            vol = k
+            rpm = s[q + RPM]
+        }
+    }
+    o[18] = rpm
+    o[19] = vol
+    for i in 0..NCAR {
+        o[20 + i * 3] = s[cat(i)]
+        o[21 + i * 3] = s[cat(i) + 2]
+        o[22 + i * 3] = place(s, i)
+    }
+}
+
+/// Settings for the synthesiser: see audio.blood for the slots.
+@export("g_sound")
+pub fn g_sound(s: [f32], w: [f32], mut o: [f32]) {
+    let c = cat(0)
+    let mode = s[S_MODE]
+    let v = absf(s[c + VF])
+    o[0] = s[c + RPM]
+    o[1] = s[c + THR]
+    o[2] = v * 3.6f32 / 330.0f32
+    o[3] = s[c + SLIP]
+    o[4] = s[c + DIRT]
+    o[5] = minf(s[c + HIT], 1.0)
+    o[6] = 1.0
+    let idx = s[c + IDX].to_u64()
+    o[7] = if absf(tk(w, idx, 10)) > 0.0062 { smooth(6.1, 6.7, absf(s[c + LAT])) * smooth(8.9, 8.2, absf(s[c + LAT])) * smooth(2.0, 12.0, v) } else { 0.0f32 }
+    o[8] = if s[c + SHIFT] > 0.0 { 1.0f32 } else { 0.0f32 }
+    o[9] = s[c + BRK]
+    o[13] = v
+    o[14] = if mode == 0.0 { 0.7f32 } else if mode == 1.0 { 0.85f32 } else { 1.0f32 }
+    o[15] = if mode < 2.0 { 0.0f32 } else { smooth(6.0, 1.0, place(s, 0)) }
+    // Stands sit on the right of the start straight.
+    let along = (s[c + IDX] - START.to_f32() - 14.0f32) / 26.0f32
+    let near = std.f32.exp(-along * along)
+    o[10] = near * (if mode == 3.0 { 1.0f32 } else if mode == 1.0 { 0.62f32 } else { 0.5f32 })
+    o[11] = 0.7
+    o[12] = if mode == 1.0 { clampf(std.f32.floor((3.6f32 - s[S_COUNT]) / 0.6f32) + 1.0f32, 0.0, 5.0) } else if mode == 2.0 && s[S_COUNT] > -1.9 { 6.0f32 } else { 0.0f32 }
+    let eye = v3(s[S_EYE], s[S_EYE + 1], s[S_EYE + 2])
+    let side = v3(s[S_LOOK], s[S_LOOK + 1], s[S_LOOK + 2]).sub(eye).norm().cross(v3(0.0, 1.0, 0.0)).norm()
+    let my = heading(s[c + YAW]).mul(s[c + VF])
+    for i in 1..NCAR {
+        let q = cat(i)
+        let k = 16 + (i - 1) * 5
+        let d = v3(s[q], s[q + 1] + 0.5f32, s[q + 2]).sub(eye)
+        let far = maxf(d.len(), 0.5)
+        let dir = d.mul(1.0f32 / far)
+        o[k] = s[q + RPM]
+        o[k + 1] = s[q + THR]
+        o[k + 2] = 0.95f32 / (1.0f32 + far * far * 0.0075f32)
+        o[k + 3] = clampf(dir.dot(side), -1.0, 1.0)
+        let away = heading(s[q + YAW]).mul(s[q + VF]).sub(if mode >= 1.0 { my } else { v3(0.0, 0.0, 0.0) }).dot(dir)
+        o[k + 4] = 1.0f32 / (1.0f32 + clampf(away, -90.0, 90.0) / 343.0f32)
+    }
+}
