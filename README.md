@@ -27,8 +27,11 @@ Three laps, five rivals, and you start last.
 | C | Change camera |
 | R | Restart |
 | P | Pause |
+| H | Hide or show race info |
 | M | Sound on or off |
 | N | Music on or off |
+
+On a phone, steer with the stick and use Gas, Brake and Drift with your other thumb. **Menu** pauses the race and holds the sound, music, camera and race info settings.
 
 If it runs slowly, try [lower resolution](https://playbloodline.vercel.app/?scale=0.6) or [fewer effects](https://playbloodline.vercel.app/?q=0.5).
 
@@ -83,4 +86,4 @@ bun tests/perf.mjs        # times the simulation and frame building
 ## Known limits
 
 - Blood is at an early, pre-alpha stage, so newer versions may not build this code unchanged.
-- Touch and gamepad controls are included but have not been tested on real devices.
+- Touch controls have been tested in Chrome's phone mode, not on a real phone. Gamepad controls have not been tested on a real gamepad.

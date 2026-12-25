@@ -204,10 +204,12 @@ const keys = new Set(), once = { start: 0, cam: 0, reset: 0 }, touch = { thr: 0,
 const game = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD'];
 addEventListener('keydown', (ev) => {
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-  if (game.includes(ev.code)) ev.preventDefault();
+  const onButton = ev.target.closest?.('button'); // leave Enter and Space alone there, they press it
+  if (game.includes(ev.code) && !onButton) ev.preventDefault();
   if (ev.repeat) return;
   keys.add(ev.code);
-  if (ev.code === 'Enter') { ev.preventDefault(); begin(); }
+  if (ev.code === 'Enter' && !onButton) { ev.preventDefault(); begin(); }
+  if (ev.code === 'KeyH') info();
   if (ev.code === 'KeyC') once.cam = 1;
   if (ev.code === 'KeyR' && document.body.dataset.state === 'race') once.reset = 1;
   if (ev.code === 'KeyM') mute();
@@ -217,12 +219,25 @@ addEventListener('keydown', (ev) => {
 addEventListener('keyup', (ev) => keys.delete(ev.code));
 addEventListener('blur', () => { keys.clear(); if (document.body.dataset.state === 'race') pause(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && document.body.dataset.state === 'race') pause(true); });
-for (const b of document.querySelectorAll('[data-touch]')) {
-  const [k, v] = b.dataset.touch.split(':');
-  const set = (on) => (ev) => { ev.preventDefault(); touch[k] = on ? +v : 0; b.classList.toggle('on', on); };
-  b.addEventListener('pointerdown', set(true)); ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => b.addEventListener(n, set(false)));
+// A thumb stick. Reports x and y from -1 to 1, right and up positive, and springs back when let go.
+function stick(el, move) {
+  const knob = el.firstElementChild, ease = (v) => Math.sign(v) * Math.min(1, Math.max(0, Math.abs(v) - 0.1) * 1.35); let held = null;
+  const at = (ev) => { const b = el.getBoundingClientRect(), r = b.width * 0.34; let x = (ev.clientX - b.left - b.width / 2) / r, y = (ev.clientY - b.top - b.height / 2) / r; const d = Math.max(1, Math.hypot(x, y)); x /= d; y /= d; knob.style.transform = `translate(${x * r}px,${y * r}px)`; move(ease(x), ease(-y)); };
+  const free = (ev) => { if (ev && ev.pointerId !== held) return; held = null; knob.style.transform = ''; el.classList.remove('on'); move(0, 0); };
+  el.addEventListener('pointerdown', (ev) => { ev.preventDefault(); if (held !== null) return; held = ev.pointerId; el.setPointerCapture(held); el.classList.add('on'); at(ev); });
+  el.addEventListener('pointermove', (ev) => { if (ev.pointerId === held) at(ev); });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(n, free);
+  return () => free();
 }
-if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+const frees = [stick($('stick'), (x) => { touch.steer = x; })];
+for (const b of document.querySelectorAll('[data-touch]')) {
+  const [k, v] = b.dataset.touch.split(':'), set = (on) => { touch[k] = on ? +v : 0; b.classList.toggle('on', on); };
+  b.addEventListener('pointerdown', (ev) => { ev.preventDefault(); b.setPointerCapture(ev.pointerId); set(true); });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(n, () => set(false));
+  frees.push(() => set(false));
+}
+const fingers = () => document.body.classList.add('touch');
+if (matchMedia('(pointer: coarse)').matches) fingers(); addEventListener('pointerdown', (ev) => ev.pointerType === 'touch' && fingers());
 const input = alloc(32); let padHeld = 0;
 function readInput() {
   const k = (...c) => (c.some((x) => keys.has(x)) ? 1 : 0);
@@ -261,17 +276,21 @@ async function sound() {
   } catch (err) { console.warn('Sound is off:', err); node = null; }
 }
 // Browsers can suspend sound (a sleeping laptop, a switched headset): any key or click wakes it.
-for (const n of ['keydown', 'pointerdown']) addEventListener(n, () => { if (audio && audio.state !== 'running') audio.resume(); });
-function tune() { tunes = !tunes; $('music').textContent = tunes ? 'Music on' : 'Music off'; }
-function mute() { muted = !muted; if (gain) gain.gain.setTargetAtTime(muted ? 0 : 0.8, audio.currentTime, 0.03); $('mute').textContent = muted ? 'Sound off' : 'Sound on'; }
+for (const n of ['keydown', 'pointerdown', 'pointerup']) addEventListener(n, () => { if (audio && audio.state !== 'running') audio.resume(); });
+function tune() { tunes = !tunes; say('music', tunes ? 'Music on' : 'Music off'); }
+const say = (what, text) => { $(what).textContent = text; document.querySelector(`[data-do=${what}]`).textContent = text; };
+function mute() { muted = !muted; if (gain) gain.gain.setTargetAtTime(muted ? 0 : 0.8, audio.currentTime, 0.03); say('mute', muted ? 'Sound off' : 'Sound on'); }
+function info() { $('info').textContent = document.body.classList.toggle('clean') ? 'Show race info' : 'Hide race info'; }
 // ── Page ────────────────────────────────────────────────────────────────
 let paused = false;
 function begin() {
   if (!['menu', 'finish'].includes(document.body.dataset.state)) return;
   sound(); once.start = 1; paused = false; document.body.dataset.state = 'race'; document.activeElement?.blur();
 }
-function pause(on) { paused = on; document.body.classList.toggle('paused', on); if (on) $('resume').focus({ preventScroll: true }); else document.activeElement?.blur(); }
+function pause(on) { paused = on; for (const free of frees) free(); document.body.classList.toggle('paused', on); if (on) $('resume').focus({ preventScroll: true }); else document.activeElement?.blur(); }
 $('start').onclick = begin; $('again').onclick = begin; $('mute').onclick = mute; $('music').onclick = tune; $('resume').onclick = () => pause(false);
+$('open').onclick = () => pause(true); $('info').onclick = info; $('camera').onclick = () => { once.cam = 1; pause(false); };
+document.querySelector('[data-do=mute]').onclick = mute; document.querySelector('[data-do=music]').onclick = tune;
 $('restart').onclick = () => { pause(false); once.reset = 1; };
 const clock = (t) => (t > 0 ? `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}` : '–:––.––');
 const suffix = (n) => ['', 'st', 'nd', 'rd', 'th', 'th', 'th'][n];

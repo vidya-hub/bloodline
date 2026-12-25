@@ -8,7 +8,7 @@
 <style>
 :root{--ink:#f6f0e4;--dim:rgba(246,240,228,.72);--red:#e3202c;--night:#14110f;--face:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
 *{box-sizing:border-box;margin:0}
-html,body{height:100%;overflow:hidden;background:var(--night);color:var(--ink);font-family:var(--face);-webkit-user-select:none;user-select:none;touch-action:none}
+html,body{-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;height:100%;overflow:hidden;background:var(--night);color:var(--ink);font-family:var(--face);-webkit-user-select:none;user-select:none;touch-action:none}
 #view{position:fixed;inset:0;width:100%;height:100%;display:block}
 [hidden]{display:none!important}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
@@ -56,12 +56,21 @@ dl{display:flex;gap:44px;font-variant-numeric:tabular-nums}dt{font-size:18px;col
 #pads{display:none}
 body.touch #pads{display:block}
 body.touch .keys{display:none}
-#pads button{position:absolute;width:82px;height:82px;border-radius:50%;background:rgba(18,13,11,.42);border:2px solid rgba(246,240,228,.6);font-size:18px;font-weight:700;touch-action:none}
+#pads button{position:absolute;width:84px;height:84px;border-radius:50%;background:rgba(18,13,11,.42);border:2px solid rgba(246,240,228,.6);font-size:18px;font-weight:700;touch-action:none}
 #pads button.on{background:rgba(227,32,44,.8)}
-body.touch #dash{bottom:auto;top:104px;width:170px;right:max(20px,env(safe-area-inset-right))}
-body.touch #map{display:none}body.touch #dash{top:22px}
+#pads{--b:max(30px,env(safe-area-inset-bottom));--r:max(20px,env(safe-area-inset-right))}
+#gas{right:var(--r);bottom:var(--b)}#brake{right:calc(var(--r) + 94px);bottom:var(--b)}#drift{right:var(--r);bottom:calc(var(--b) + 96px)}
+#stick{position:absolute;left:max(20px,env(safe-area-inset-left));bottom:var(--b);width:140px;height:140px;border-radius:50%;background:rgba(18,13,11,.42);border:2px solid rgba(246,240,228,.6);pointer-events:auto;touch-action:none}
+#stick i{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px;border-radius:50%;background:rgba(246,240,228,.82)}#stick.on i{background:var(--red)}
+#stick::before,#stick::after{position:absolute;top:50%;margin-top:-.6em;line-height:1.2;font-size:22px;font-weight:700;opacity:.8}#stick::before{content:"\2039";left:11px}#stick::after{content:"\203a";right:11px}
+#open{position:absolute;right:max(26px,env(safe-area-inset-right));top:max(20px,env(safe-area-inset-top));height:44px;padding:0 18px;border-radius:3px;background:rgba(18,13,11,.55);font-size:19px;font-weight:700;touch-action:manipulation}
+#map{top:72px}
+body.clean #stand,body.clean #times,body.clean #map,body.clean #dash{display:none}
+body.paused #pads,body:not([data-state=race]) #open,body:not([data-state=race]) #pads{display:none!important}
+body.touch #map{display:none}body.touch #dash{bottom:auto;top:72px;width:170px;right:max(26px,env(safe-area-inset-right))}
 body.touch #speed{font-size:62px}body.touch #gear{font-size:32px}
-@media (max-width:760px){#map{width:119px;height:105px;right:14px}#times{top:112px;left:max(36px,env(safe-area-inset-left));transform:none;text-align:left}#stand .big{font-size:64px}#dash{width:210px}#speed{font-size:78px}dl{gap:26px}.layer{padding-left:22px;padding-right:22px}#stand,#times{left:22px}}
+@media (max-width:760px){#map{width:119px;height:105px;right:14px}#times{top:112px;left:max(36px,env(safe-area-inset-left));transform:none;text-align:left}#stand .big{font-size:64px}#dash{width:210px}#speed{font-size:78px}dl{gap:26px}.layer{padding-left:22px;padding-right:22px}#stand,#times{left:22px}#open{right:14px}body.touch #dash{right:16px}}
+@media (max-width:350px){#stand .big{font-size:52px}#stand{gap:14px}#time{font-size:28px}body.touch #dash{top:84px;width:130px}body.touch #speed{font-size:48px}#pads button{width:70px;height:70px}#brake{right:calc(var(--r) + 78px)}#drift{bottom:calc(var(--b) + 80px)}#stick{width:120px;height:120px}}
 @media (max-height:480px){h1{font-size:72px}.keys{display:none}#menu,#finish,#pause{gap:12px}}
 @media (prefers-reduced-motion:reduce){.layer{transition:none}}
 </style>
@@ -77,24 +86,25 @@ body.touch #speed{font-size:62px}body.touch #gear{font-size:32px}
   <div id="wrong" hidden>Wrong way</div>
   <div id="dash"><div id="read"><span id="gear">1</span><span id="speed">0</span><small>km/h</small></div><div id="revs"></div></div>
   <div id="pads">
-    <button data-touch="steer:-1" style="left:22px;bottom:34px" aria-label="Steer left">Left</button>
-    <button data-touch="steer:1" style="left:122px;bottom:34px" aria-label="Steer right">Right</button>
-    <button data-touch="thr:1" style="right:22px;bottom:34px" aria-label="Accelerate">Gas</button>
-    <button data-touch="brk:1" style="right:122px;bottom:34px" aria-label="Brake">Brake</button>
-    <button data-touch="hand:1" style="right:22px;bottom:134px" aria-label="Handbrake">Drift</button>
+    <div id="stick" role="group" aria-label="Steering stick"><i></i></div>
+    <button id="gas" data-touch="thr:1" aria-label="Accelerate">Gas</button>
+    <button id="brake" data-touch="brk:1" aria-label="Brake and reverse">Brake</button>
+    <button id="drift" data-touch="hand:1" aria-label="Handbrake">Drift</button>
   </div>
+  <button id="open">Menu</button>
 </section>
 
 <section id="menu" class="layer">
   <h1>Bloodline</h1>
   <p class="say">Three laps of a coast road at sunset, starting from last on the grid.</p>
   <div class="row"><button id="start" class="go">Start race</button><button id="mute" class="quiet">Sound on</button><button id="music" class="quiet">Music on</button></div>
-  <div class="keys"><span><b>WASD or arrows</b>Drive</span><span><b>Space</b>Handbrake</span><span><b>C</b>Camera</span><span><b>R</b>Restart</span><span><b>P</b>Pause</span><span><b>M</b>Sound</span><span><b>N</b>Music</span></div>
+  <div class="keys"><span><b>WASD or arrows</b>Drive</span><span><b>Space</b>Handbrake</span><span><b>C</b>Camera</span><span><b>R</b>Restart</span><span><b>P</b>Pause</span><span><b>H</b>Hide race info</span><span><b>M</b>Sound</span><span><b>N</b>Music</span></div>
 </section>
 
 <section id="pause" class="layer">
   <h2>Paused</h2>
   <div class="row"><button id="resume" class="go">Resume</button><button id="restart" class="quiet">Restart race</button></div>
+  <div class="row"><button class="quiet" data-do="mute">Sound on</button><button class="quiet" data-do="music">Music on</button><button id="camera" class="quiet">Change camera</button><button id="info" class="quiet">Hide race info</button></div>
 </section>
 
 <section id="finish" class="layer">
@@ -104,6 +114,6 @@ body.touch #speed{font-size:62px}body.touch #gear{font-size:32px}
 </section>
 
 <section id="load" class="layer"><p id="status" role="status">Loading</p><div id="track"><div id="bar"></div></div></section>
-<script type="module" src="main.js?v=5a04b9e7af"></script>
+<script type="module" src="main.js?v=437f928232"></script>
 </body>
 </html>
