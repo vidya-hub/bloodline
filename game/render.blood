@@ -462,7 +462,7 @@ pub fn g_frame(mut s: [f32], w: [f32], width: f32, height: f32, quality: f32, mu
     tex(mut b, mut o, 6.0, X_DEPTH)
     tex(mut b, mut o, 7.0, X_AO)
     tex(mut b, mut o, 8.0, X_BLOOM)
-    data(mut b, mut o, if s[S_MODE] > 0.5 && !fresh { 0.75f32 } else { 0.0f32 }, s[S_FADE], 0.0, 0.0)
+    data(mut b, mut o, if s[S_MODE] > 0.5 && !fresh { if quality > 0.6 { 0.75f32 } else { 0.22f32 } } else { 0.0f32 }, s[S_FADE], 0.0, 0.0)
     full(mut b, mut o)
     if o.n > b.len() { 0u32 } else { o.n.to_u32() }
 }

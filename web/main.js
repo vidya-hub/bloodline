@@ -123,10 +123,11 @@ cube(24, 256, 9); cube(36, 1, 1);
   const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, 256, 256);
   fbo[4] = [0, 1, 2, 3, 4, 5].map((k) => { const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + k, tex[24].t, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth); return f; });
 }
-let W = 0, H = 0, sized = [], resolved;
-function resize(w, h) {
+let W = 0, H = 0, sized = [], resolved, small;
+function resize(w, h, ow = w, oh = h) {
+  if (canvas.width !== ow || canvas.height !== oh) { canvas.width = ow; canvas.height = oh; }
   if (w === W && h === H) return;
-  W = w; H = h; canvas.width = w; canvas.height = h;
+  W = w; H = h;
   sized.forEach((f) => f()); sized = [];
   gl.activeTexture(gl.TEXTURE0 + 15);
   const rb = (format, samples) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h); sized.push(() => gl.deleteRenderbuffer(r)); return r; };
@@ -140,6 +141,7 @@ function resize(w, h) {
   resolved = frame();
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colour(25, w, h, gl.RGBA16F, gl.LINEAR), 0);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, colour(26, w, h, gl.DEPTH_COMPONENT24, gl.NEAREST), 0);
+  small = frame(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colour(28, w, h, gl.RGBA8, gl.LINEAR), 0);
   let bw = w >> 1, bh = h >> 1;
   fbo[5] = frame(); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colour(27, bw, bh, gl.RGBA8, gl.LINEAR), 0);
   for (let i = 0; i < 6; i++) {
@@ -151,6 +153,10 @@ function resize(w, h) {
 // ── Command list ────────────────────────────────────────────────────────
 const CMD = 1 << 20, cmd = alloc(CMD * 4), bare = gl.createVertexArray();
 let draws = 0, tris = 0;
+const enlarging = () => canvas.width !== W || canvas.height !== H;
+function enlarge() { // the last step: from the drawn size to the screen's own
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.useProgram(programs[16].prog); gl.activeTexture(gl.TEXTURE0 + 5); gl.bindTexture(gl.TEXTURE_2D, tex[28].t); gl.bindVertexArray(bare); gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
 function replay(n) {
   const c = f32(cmd, CMD);
   gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, c.subarray(0, n), gl.STREAM_DRAW);
@@ -161,7 +167,7 @@ function replay(n) {
       case 1: {
         const t = c[i], clear = c[i + 1];
         if (t === 2 || t === 3) shadowTarget(t - 2, c[i + 2]);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, t === 0 ? null : t === 4 ? fbo[4][c[i + 4]] : fbo[t]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t === 0 ? (enlarging() ? small : null) : t === 4 ? fbo[4][c[i + 4]] : fbo[t]);
         gl.viewport(0, 0, c[i + 2], c[i + 3]);
         if (clear) { gl.depthMask(true); gl.clear(clear === 2 ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
         if (t === 2 || t === 3) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.6, 2.5); } else gl.disable(gl.POLYGON_OFFSET_FILL);
@@ -333,39 +339,48 @@ function page(o) {
 }
 
 // ── Loop: resolution adapts to hold the frame rate ──────────────────────
-let quality = +(params.get('q') ?? 1), scale = +(params.get('scale') ?? 0), auto = !scale, then = 0, avg = 16, frames = 0, trial = null, settle = performance.now() + 4000;
-scale ||= Math.min(1, 1600 / (innerWidth * Math.min(devicePixelRatio, 2)) + 0.25);
+// Picks how many pixels to draw. A step down must buy speed or it is undone, and a phone that keeps
+// up is given a sharper picture. Nothing here goes below the last level, so it never turns to mush.
+function pacer(levels, at, slow) {
+  let sum = 0, n = 0, calm = 0, skip = 1, trial = null, stuck = false, topped = false;
+  const go = (to, avg) => { trial = { from: at, avg }; at = to; skip = 1; calm = 0; };
+  return { get now() { return levels[at]; }, feed(ms) {
+    sum += ms; if (++n < 60) return; const avg = sum / n; sum = n = 0; if (skip) return void skip--;
+    if (trial) { const up = at < trial.from; if (up ? avg > Math.max(18.5, trial.avg * 1.12) : avg > trial.avg * 0.92) { at = trial.from; skip = 1; up ? (topped = true) : (stuck = true); } trial = null; return; }
+    if (avg > slow && at < levels.length - 1 && !stuck) { topped = true; go(at + 1, avg); } else if (avg < 17.6 && at > 0 && !topped && ++calm > 2) go(at - 1, avg);
+  } };
+}
+// The screen's true pixel size. Anything else gets stretched by the browser, and looks soft.
+let trueSize = null; try { new ResizeObserver(([r]) => { const b = r.devicePixelContentBoxSize?.[0]; trueSize = b ? [b.inlineSize, b.blockSize] : null; }).observe(canvas, { box: 'device-pixel-content-box' }); } catch { /* Safari: worked out from the page size below */ }
+const phone = matchMedia('(pointer: coarse)').matches;
+// Only believed when it agrees with the page size, give or take rounding.
+const screenSize = (cw, ch) => { const r = devicePixelRatio || 1, k = dpr() / r, ok = trueSize && Math.abs(trueSize[0] - cw * r) < 2 && Math.abs(trueSize[1] - ch * r) < 2; return (ok ? trueSize : [cw * r, ch * r]).map((x) => Math.max(2, Math.round(x * k))); };
+const dpr = () => Math.min(devicePixelRatio || 1, 4), wantQ = params.get('q'), wantS = +(params.get('scale') ?? 0), auto = !wantS; let then = 0, frames = 0, avg = 16, quality = 1, scale = 1;
+// Each level: pixels per page unit, then effects. Effects go first, sharpness last.
+const base = Math.min(1, 1600 / (innerWidth * Math.min(dpr(), 2)) + 0.25) * Math.min(dpr(), 2);
+const pace = phone ? pacer([[2.5, 0.5], [2, 0.5], [2, 0.1], [1.7, 0.1], [1.5, 0.1]], 1, 25) : pacer([[base, 1], [base, 0.5], [base * 0.85, 0.5], [base * 0.72, 0.5], [base * 0.72, 0.1], [base * 0.6, 0.1]], 0, 20.5);
 function frame(now) {
   requestAnimationFrame(frame);
   tick(Math.min(0.1, (now - (then || now)) / 1000)); then = now;
 }
 function tick(dt, w, h) {
-  const box = canvas.getBoundingClientRect(), d = Math.min(devicePixelRatio, 2) * scale;
-  resize(w || Math.max(320, Math.round(box.width * d) & ~1), h || Math.max(200, Math.round(box.height * d) & ~1));
+  const full = dpr(), box = canvas.getBoundingClientRect(), [level, fx] = pace.now;
+  const [OW, OH] = w ? [w, h] : screenSize(box.width, box.height);
+  scale = w ? 1 : Math.min(1, (wantS ? wantS * Math.min(full, 2) : level) / full); quality = wantQ === null ? fx : +wantQ;
+  resize(Math.max(320, Math.round(OW * scale)), Math.max(200, Math.round(OH * scale)), Math.max(320, OW), Math.max(200, OH));
   readInput();
   e.g_step(state, stateN, world, worldN, input, 8, paused ? 0 : dt);
   const n = e.g_frame(state, stateN, world, worldN, W, H, quality, cmd, CMD) >>> 0;
   if (!n) stop('The frame was too large to draw.');
-  replay(n);
+  replay(n); if (enlarging()) enlarge();
   e.g_hud(state, stateN, hud, hudN);
   const o = f32(hud, hudN); page(o); if (frames++ % 2 === 0) drawMap(o);
   e.g_sound(state, stateN, world, worldN, mix, 44);
   if (node) { const m = f32(mix, 44).slice(); if (paused) m[6] = 0; if (!tunes) m[14] = 0; node.port.postMessage(m); }
-  if (auto && dt > 0 && frames > 40 && !paused) {
-    avg += (Math.min(dt * 1000, 60) - avg) * 0.05;
-    const now = performance.now();
-    if (now > settle) {
-      // A cut that did not speed things up means something else sets the pace: undo it.
-      if (trial && avg > trial.avg * 0.92) { scale = trial.scale; quality = trial.quality; trial = null; settle = now + 30000; }
-      else if (avg > 20.5) {
-        trial = { avg, scale, quality }; settle = now + 1500;
-        if (scale > 0.62) scale *= 0.86; else if (quality > 0.6) quality = 0.5; else if (quality > 0.2) quality = 0.1; else if (scale > 0.4) scale *= 0.86; else trial = null;
-      } else trial = null;
-    }
-  }
+  if (!w && dt > 0 && frames > 40 && !paused && !document.hidden) { avg += (dt * 1000 - avg) * 0.05; if (auto && wantQ === null) pace.feed(Math.min(dt * 1000, 100)); }
 }
 await stage('Ready', 1);
 resize(320, 200);
 document.body.dataset.state = 'menu';
-window.game = { e, state: () => f32(state, stateN), world: () => f32(world, 16384), hud: () => f32(hud, hudN), mix: () => f32(mix, 44), tick, keys, begin, stats: () => ({ draws, tris: Math.round(tris), W, H, quality, scale, avg: +avg.toFixed(1), err: gl.getError() }), gl };
+window.game = { e, state: () => f32(state, stateN), world: () => f32(world, 16384), hud: () => f32(hud, hudN), mix: () => f32(mix, 44), tick, keys, begin, stats: () => ({ draws, tris: Math.round(tris), W, H, shown: [canvas.width, canvas.height], quality, scale, avg: +avg.toFixed(1), err: gl.getError() }), gl };
 if (params.has('manual')) tick(0.016); else requestAnimationFrame(frame);
