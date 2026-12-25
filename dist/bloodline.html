@@ -467,15 +467,18 @@ function page(o) {
 }
 
 // ── Loop: resolution adapts to hold the frame rate ──────────────────────
-// Picks how many pixels to draw. A step down must buy speed or it is undone, and a phone that keeps
-// up is given a sharper picture. Nothing here goes below the last level, so it never turns to mush.
+// Picks how much to draw. It steps down until the frame rate holds, two at a time when far off. Screens
+// only show whole frames, so one step may change nothing: judge the whole way down, not each step. If even
+// the last level is no faster, something else sets the pace (such as a battery saver), so go back up.
 function pacer(levels, at, slow) {
-  let sum = 0, n = 0, calm = 0, skip = 1, trial = null, stuck = false, topped = false;
-  const go = (to, avg) => { trial = { from: at, avg }; at = to; skip = 1; calm = 0; };
-  return { get now() { return levels[at]; }, feed(ms) {
-    sum += ms; if (++n < 60) return; const avg = sum / n; sum = n = 0; if (skip) return void skip--;
-    if (trial) { const up = at < trial.from; if (up ? avg > Math.max(18.5, trial.avg * 1.12) : avg > trial.avg * 0.92) { at = trial.from; skip = 1; up ? (topped = true) : (stuck = true); } trial = null; return; }
-    if (avg > slow && at < levels.length - 1 && !stuck) { topped = true; go(at + 1, avg); } else if (avg < 17.6 && at > 0 && !topped && ++calm > 2) go(at - 1, avg);
+  let sum = 0, n = 0, skip = 40, calm = 0, need = 3, up = false, stuck = false, from = null;
+  const go = (to) => { at = to; skip = 12; calm = 0; };
+  return { levels, get at() { return at; }, get now() { return levels[at]; }, feed(ms) {
+    if (skip > 0) return void skip--; sum += ms; if (++n < 12 || sum < 600) return; const avg = sum / n; sum = n = 0;
+    if (up) { up = false; if (avg > slow) { need *= 4; return go(at + 1); } }
+    if (avg > slow) { calm = 0; if (stuck) return; from ??= { at, avg };
+      if (at < levels.length - 1) go(Math.min(levels.length - 1, at + (avg > slow * 1.6 ? 2 : 1))); else if (avg > from.avg * 0.9) { stuck = true; go(from.at); }
+    } else { from = null; if (avg < 17.6 && at > 0 && ++calm >= need) { up = true; go(at - 1); } }
   } };
 }
 // The screen's true pixel size. Anything else gets stretched by the browser, and looks soft.
@@ -486,7 +489,7 @@ const screenSize = (cw, ch) => { const r = devicePixelRatio || 1, k = dpr() / r,
 const dpr = () => Math.min(devicePixelRatio || 1, 4), wantQ = params.get('q'), wantS = +(params.get('scale') ?? 0), auto = !wantS; let then = 0, frames = 0, avg = 16, quality = 1, scale = 1;
 // Each level: pixels per page unit, then effects. Effects go first, sharpness last.
 const base = Math.min(1, 1600 / (innerWidth * Math.min(dpr(), 2)) + 0.25) * Math.min(dpr(), 2);
-const pace = phone ? pacer([[2.5, 0.5], [2, 0.5], [2, 0.1], [1.7, 0.1], [1.5, 0.1]], 1, 25) : pacer([[base, 1], [base, 0.5], [base * 0.85, 0.5], [base * 0.72, 0.5], [base * 0.72, 0.1], [base * 0.6, 0.1]], 0, 20.5);
+const pace = phone ? pacer([[2.5, 0.5], [2, 0.5], [2, 0.1], [1.7, 0.1], [1.5, 0.1], [1.25, 0.1]], 1, 20) : pacer([[base, 1], [base, 0.5], [base * 0.85, 0.5], [base * 0.72, 0.5], [base * 0.72, 0.1], [base * 0.6, 0.1]], 0, 20.5);
 function frame(now) {
   requestAnimationFrame(frame);
   tick(Math.min(0.1, (now - (then || now)) / 1000)); then = now;
