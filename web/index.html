@@ -18,6 +18,8 @@ body[data-state=load] #load,body[data-state=error] #load,body[data-state=menu] #
 body.paused #hud{opacity:0}
 .layer button{pointer-events:auto}
 
+body[data-state=error] #track{display:none}
+#status{white-space:pre-line;max-width:min(34em,86vw);line-height:1.45}
 #load{display:grid;place-content:center;gap:18px;background:var(--night);font-size:20px;text-align:center}
 #track{width:min(320px,70vw);height:3px;background:rgba(246,240,228,.18)}
 #bar{height:100%;background:var(--red);transform:scaleX(0);transform-origin:left;transition:transform .3s}
